@@ -1,0 +1,42 @@
+name: Build exe for release
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    env:
+      TAG: ${{ github.event.release.tag_name }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Tag must match APP_VERSION
+        shell: pwsh
+        run: |
+          $tag = $env:TAG.TrimStart("v")
+          $m = Select-String -Path hd2rpc/config.py -Pattern 'APP_VERSION = "(.*)"'
+          $ver = $m.Matches[0].Groups[1].Value
+          if ($tag -ne $ver) { Write-Error "Tag $tag does not match APP_VERSION $ver in hd2rpc/config.py"; exit 1 }
+
+      - name: Install dependencies
+        run: pip install pyinstaller "pypresence>=4.6.0" psutil pystray pillow numpy windows-capture
+
+      - name: Tests (do not block the release)
+        continue-on-error: true
+        run: python run_tests.py
+
+      - name: Build exe
+        run: pyinstaller --onefile --noconsole --icon app_icon.ico --hidden-import pystray._win32 --paths . --name hd2_rpc hd2_rpc.py
+
+      - name: Attach exe to the release
+        run: gh release upload "$env:TAG" dist/hd2_rpc.exe --clobber
