@@ -1,0 +1,221 @@
+"""Язык интерфейса: русский текст -> английский, выбор языка."""
+import ctypes
+import os
+
+# ---------------- Язык интерфейса ----------------
+# Тексты в коде написаны по-русски и обёрнуты в T(): при языке "en" берётся перевод из EN_TEXT.
+LANG = "ru"
+EN_TEXT = {}                    # заполняется ниже (русский текст -> английский)
+
+
+def T(text):
+    return EN_TEXT.get(text, text) if LANG == "en" else text
+
+
+EN_TEXT.update({
+    'Discord не найден (не запущен, это браузерная версия, или он и программа запущены с разными правами)': 'Discord not found (not running, it is the browser version, or Discord and this program run with different rights)',
+    'Discord не принял Application ID, проверьте число': 'Discord rejected the Application ID, check the number',
+    'не удалось открыть канал связи с Discord': 'could not open a channel to Discord',
+    'Discord закрыл канал связи': 'Discord closed the channel',
+    'Discord не ответил вовремя': 'Discord did not answer in time',
+    'ошибка со стороны Discord': "error on Discord's side",
+    'неизвестная ошибка': 'unknown error',
+    'Windows не умеет сам запускать программу при старте игры, но это умеет Steam.\n1. Скопируйте строку ниже кнопкой «Скопировать».\n2. В Steam: Библиотека → Helldivers 2 → правый клик → Свойства →\n    Общие → Параметры запуска. Вставьте строку туда.\n3. Теперь при запуске игры из Steam программа стартует сама (свёрнутой в трей).\n\nЕсли вы переместите exe в другую папку, откройте это окно снова и вставьте\nновую строку. Если игра перестала запускаться, очистите поле параметров запуска.': 'Windows cannot start a program when a game starts, but Steam can.\n1. Copy the line below with the "Copy" button.\n2. In Steam: Library → Helldivers 2 → right click → Properties →\n    General → Launch options. Paste the line there.\n3. Now the program starts by itself (minimized to the tray) when you launch the game from Steam.\n\nIf you move the exe to another folder, open this window again and paste\nthe new line. If the game stops launching, clear the launch options field.',
+    'Показывать кнопки': 'Show buttons',
+    'Определять «на корабле» или «в миссии»': 'Detect "on the ship" or "in a mission"',
+    'Таймер идёт заново при смене «корабль / миссия»': 'Restart the timer when switching ship / mission',
+    'Счётчик миссий:': 'Mission counter:',
+    'Запускать вместе с Windows': 'Start with Windows',
+    'Запускаться свёрнутой в трей': 'Start minimized to the tray',
+    'Закрываться вместе с игрой': 'Exit together with the game',
+    'Картинка персонажа обновлена': 'Character picture updated',
+    'Настройки сохранены': 'Settings saved',
+    'Название нового профиля\n(в него сохранятся текущие настройки):': 'Name of the new profile\n(the current settings will be saved in it):',
+    'Проверка: окно программы скроется на пару секунд, игра выйдет вперёд': 'Check: this window will hide for a couple of seconds and the game will come to the front',
+    'Запуск вместе с игрой': 'Start with the game',
+    'Распознавание отряда: не хватает numpy/pillow': 'Squad detection: numpy/pillow are missing',
+    'Показывать этот профиль, когда игра не запущена': 'Show this profile when the game is not running',
+    'Название («Играет в …»)': 'Name ("Playing …")',
+    'Первая строка': 'First line',
+    'Вторая строка': 'Second line',
+    'Большая картинка: ключ | подсказка': 'Large image: key | tooltip',
+    'Малая картинка: ключ | подсказка': 'Small image: key | tooltip',
+    'Кнопка 1: текст | ссылка': 'Button 1: text | link',
+    'Кнопка 2: текст | ссылка': 'Button 2: text | link',
+    'Показывать время в игре': 'Show time in game',
+    'Показывать таймер': 'Show timer',
+    'Показывать группу': 'Show party',
+    'Определять по экрану (экспериментально)': 'Detect from the screen (experimental)',
+    '● Игра не запущена': '● Game not running',
+    '● Discord не подключён': '● Discord not connected',
+    '  В игре  ': '  In game  ',
+    '  Без игры  ': '  No game  ',
+    '  Экран  ': '  Screen  ',
+    '  Программа  ': '  Program  ',
+    'Журнал': 'Log',
+    'на корабле': 'on the ship',
+    'в миссии': 'in a mission',
+    'Предпросмотр: так увидят другие': 'Preview: what others will see',
+    'Кнопки видят только другие люди: в своём профиле вы их не увидите.': 'Only other people see the buttons: you will not see them in your own profile.',
+    'Профиль выключен: без игры статуса не будет.': 'Profile is off: there will be no status without the game.',
+    'Здесь показан пример «в миссии, 3 миссии»: в игре всё определится по экрану.': 'This is an example (in a mission, 3 missions): in the game everything is detected from the screen.',
+    'Кнопки выключены галочкой «Показывать кнопки».': 'Buttons are off: see the "Show buttons" checkbox.',
+    'Картинка персонажа': 'Character picture',
+    'Application ID должен состоять только из цифр.': 'Application ID must contain digits only.',
+    'Размер группы: от 1 до 99, и «сейчас» не больше «из».': 'Party size: from 1 to 99, and "now" must not exceed "of".',
+    'в игре': 'in game',
+    'без игры': 'no game',
+    'Профиль: %s': 'Profile: %s',
+    'Профиль «%s» сохранён': 'Profile "%s" saved',
+    'Последний профиль удалить нельзя.': 'The last profile cannot be deleted.',
+    'Профиль «%s» удалён': 'Profile "%s" deleted',
+    'Проверка (%s): отряд %d, место: %s. Снимок: %s': 'Check (%s): squad %d, place: %s. Snapshot: %s',
+    'Проверка: игра не запущена': 'Check: the game is not running',
+    'Проверка: окно игры не найдено': 'Check: game window not found',
+    'Параметр запуска скопирован в буфер обмена': 'Launch option copied to the clipboard',
+    'Распознавание отряда: окно игры не найдено': 'Squad detection: game window not found',
+    'Распознавание отряда: окно игры свёрнуто или слишком маленькое': 'Squad detection: the game window is minimized or too small',
+    'нет\nкартинки': 'no\nimage',
+    '(%d из %d)': '(%d of %d)',
+    'отряд: %s': 'squad: %s',
+    '● Игра запущена': '● Game running',
+    '● Discord подключён': '● Discord connected',
+    'Размер группы должен быть числом.': 'Party size must be a number.',
+    'Проверка отряда: число секунд от 5 до 120.': 'Squad check: the number of seconds must be from 5 to 120.',
+    'Удалить профиль «%s»?': 'Delete profile "%s"?',
+    'Открыть': 'Open',
+    'Профиль': 'Profile',
+    'Показывать время': 'Show time',
+    'Выход': 'Exit',
+    'Распознавание отряда: окно игры отдало чёрный кадр, пробую снимок экрана': 'Squad detection: the game window returned a black frame, trying a screen capture',
+    'Распознавание отряда: окно игры не на переднем плане, замер пропущен': 'Squad detection: the game window is not in the foreground, measurement skipped',
+    'Распознавание отряда: кадр чёрный. Включите в игре режим «Без рамки» или «Оконный» (в полноэкранном снять картинку нельзя)': 'Squad detection: the frame is black. Switch the game to "Borderless" or "Windowed" mode (a fullscreen game cannot be captured)',
+    'Распознавание отряда: ошибка: %s': 'Squad detection: error: %s',
+    'Введите Application ID (только цифры) и нажмите «Сохранить»': 'Enter the Application ID (digits only) and press "Save"',
+    'Сохранить': 'Save',
+    'На корабле (2-я строка)': 'On the ship (2nd line)',
+    'В миссии (2-я строка)': 'In a mission (2nd line)',
+    'Малая иконка: корабль | миссия': 'Small icon: ship | mission',
+    'Проверять экран раз в (сек)': 'Check the screen every (sec)',
+    'Проверить распознавание': 'Test detection',
+    'Пустая иконка = общая из вкладки «В игре». {n} в счётчике = число миссий.\nПрограмма смотрит на экран игры, даже если окно закрыто другими.\nНужен режим «Без рамки» или «Оконный».': 'Empty icon = the common one from the "In game" tab. {n} in the counter = number of missions.\nThe program looks at the game screen even if the window is covered by others.\nBorderless or Windowed mode is required.',
+    'Запускаться вместе с игрой (Steam)…': 'Start with the game (Steam)…',
+    'Тема': 'Theme',
+    '(имя вашего приложения)': '(your application name)',
+    'Кнопка %d не покажется: нужны и текст, и ссылка.': 'Button %d will not be shown: both text and link are required.',
+    'миссий: %d': 'missions: %d',
+    'Изображения': 'Images',
+    'Все файлы': 'All files',
+    'Не удалось открыть картинку:\n%s': 'Could not open the picture:\n%s',
+    'Не удалось сохранить настройки:\n%s': 'Could not save the settings:\n%s',
+    'Настройки сохранены, но автозапуск изменить не удалось:\n%s': 'Settings saved, but autostart could not be changed:\n%s',
+    'Профиль «%s» уже есть. Перезаписать?': 'Profile "%s" already exists. Overwrite?',
+    'не определено': 'unknown',
+    'Скопировать': 'Copy',
+    'Закрыть': 'Close',
+    'Игра закрыта, программа завершает работу': 'The game is closed, the program is exiting',
+    'Игра найдена': 'Game found',
+    'Игра не запущена, жду...': 'The game is not running, waiting...',
+    'Подключено к Discord': 'Connected to Discord',
+    'Сейчас в отряде': 'Now in the squad',
+    'из': 'of',
+    'Свернуть': 'Minimize',
+    'Персонаж': 'Character',
+    'Выбрать картинку…': 'Choose a picture…',
+    'Убрать': 'Remove',
+    '(нет pystray/pillow: значка в трее не будет, закрытие окна выключит программу)': '(pystray/pillow are missing: no tray icon, closing the window will exit the program)',
+    'Кнопка %d: ссылка должна начинаться с http:// или https://.': 'Button %d: the link must start with http:// or https://.',
+    'Профиль «%s», кнопка %d: ссылка должна начинаться с http:// или https://': 'Profile "%s", button %d: the link must start with http:// or https://',
+    'Профиль «%s», кнопка %d: нужны и текст, и ссылка, иначе кнопка не покажется': 'Profile "%s", button %d: both text and link are required, otherwise the button will not show',
+    'Кнопка %d показывать': 'Show button %d',
+    'окно игры': 'game window',
+    'снимок экрана': 'screen capture',
+    'корабль': 'ship',
+    'миссия': 'mission',
+    'Не удаётся подключиться к Discord: %s. Повтор через %d сек': 'Cannot connect to Discord: %s. Retrying in %d sec',
+    'Память программы: %d МБ': 'Program memory: %d MB',
+    'Статус обновлён (%s)': 'Status updated (%s)',
+    'Старая версия pypresence: название игры не меняется. Обновите: pip install -U pypresence': 'Old pypresence version: the game name will not change. Update: pip install -U pypresence',
+    'ожидание': 'waiting',
+    'Ошибка обновления статуса: %s': 'Status update error: %s',
+    'Основной': 'Main',
+    'Тихий': 'Quiet',
+    'Корабль': 'Ship',
+    'Миссия': 'Mission',
+    'Белая с золотом': 'White and gold',
+    'Граффити': 'Graffiti',
+})
+
+EN_TEXT.update({
+    'Проверять при запуске': 'Check on startup',
+    'Проверить обновления': 'Check for updates',
+    'Проверка обновлений: ссылка не задана (вкладка «Программа»)': 'Update check: no link set ("Program" tab)',
+    'Проверка обновлений: ошибка: %s': 'Update check: error: %s',
+    'Доступна новая версия %s (у вас %s).%s': 'A new version %s is available (you have %s).%s',
+    'Новая версия': 'New version',
+    'Открыть страницу загрузки?': 'Open the download page?',
+    'У вас последняя версия (%s)': 'You have the latest version (%s)',
+})
+
+EN_TEXT.update({
+    '  Другие игры  ': '  Other games  ',
+    'Показывать другие игры (когда Helldivers 2 не запущена)': 'Show other games (when Helldivers 2 is not running)',
+    'Узнавать игры по каталогу Discord': 'Recognize games via the Discord catalog',
+    'Скачать / обновить каталог': 'Download / update catalog',
+    'Первая строка ({game} = игра)': 'First line ({game} = game)',
+    'Показывать время игры': 'Show play time',
+    'В каталоге: %d программ': 'In catalog: %d programs',
+    'Угадывать игры по папкам Steam / Epic / GOG, если их нет в каталоге': 'Guess games from Steam / Epic / GOG folders if not in the catalog',
+    'Не нашёл exe для «%s», впишите вручную': 'Could not find an exe for "%s", enter it manually',
+    'Ничего не найдено (Steam / Epic / GOG и запущенные игры)': 'Nothing found (Steam / Epic / GOG and running games)',
+    'Отмена': 'Cancel',
+    'Добавить выбранные': 'Add selected',
+    'запущено': 'running',
+    'Сейчас': 'Now',
+    'Сервис': 'Service',
+    'Название': 'Name',
+    'Выберите программы (Ctrl или Shift для нескольких):': 'Choose programs (Ctrl or Shift for several):',
+    'Выбор программ': 'Choose programs',
+    'Выбрать…': 'Choose…',
+    'Не считать играми': 'Not games',
+    'Свой список': 'Your list',
+    'Обложка не найдена: %s': 'Cover not found: %s',
+    'Обложка найдена: %s': 'Cover found: %s',
+    'Брать обложку игры (Steam)': 'Use the game cover (Steam)',
+    'Играет в': 'Playing',
+    'Обновление скачано, перезапускаю программу': 'Update downloaded, restarting the program',
+    'Не удалось установить обновление: %s': 'Could not install the update: %s',
+    'Не удалось скачать обновление: %s': 'Could not download the update: %s',
+    'Скачиваю обновление...': 'Downloading the update...',
+    'Скачать и установить сейчас? Программа перезапустится.': 'Download and install now? The program will restart.',
+    'Для обновлений укажите «владелец/репозиторий» GitHub или ссылку на http:// / https://': 'For updates enter a GitHub "owner/repo" or an http:// / https:// link',
+    'Обновления: owner/repo или ссылка': 'Updates: owner/repo or link',
+    'Ставить сами (exe)': 'Auto-install (exe)',
+    'Каталог не скачан': 'Catalog not downloaded',
+    'Скачиваю...': 'Downloading...',
+    'Каталог игр: ошибка: %s': 'Game catalog: error: %s',
+    'Каталог игр загружен: %d программ': 'Game catalog downloaded: %d programs',
+    'Другая игра: %s': 'Other game: %s',
+    'другая игра': 'other game',
+})
+
+
+def system_language():
+    """Язык системы: русский для ru/uk/be, иначе английский. HD2_RPC_LANG=ru|en перекрывает."""
+    env = os.environ.get("HD2_RPC_LANG", "").lower()
+    if env in ("ru", "en"):
+        return env
+    try:
+        lid = ctypes.windll.kernel32.GetUserDefaultUILanguage() & 0x3FF
+        return "ru" if lid in (0x19, 0x22, 0x23) else "en"
+    except Exception:
+        loc = (os.environ.get("LANG") or os.environ.get("LC_ALL") or "").lower()
+        return "ru" if loc.startswith(("ru", "uk", "be")) else "en"
+
+
+def set_language(choice):
+    """choice: "auto", "ru" или "en". Возвращает установленный язык."""
+    global LANG
+    LANG = choice if choice in ("ru", "en") else system_language()
+    return LANG
+

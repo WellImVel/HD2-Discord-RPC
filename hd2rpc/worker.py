@@ -1,0 +1,304 @@
+"""Фоновый поток: следит за игрой и обновляет Discord."""
+import asyncio
+import json
+import threading
+import time
+import psutil
+from pypresence import Presence
+from .config import CHECK_INTERVAL, EXIT_AFTER_CHECKS, LAUNCH_DELAY, MEMORY_LOG_EVERY, MIN_UPDATE_GAP, OTHER_SCAN_EVERY, PARTY_MIN_INTERVAL, PARTY_RECHECK, PRESENCE_REFRESH, PROCESS_NAME, RPC_BACKOFF_BASE, RPC_BACKOFF_MAX, describe_error
+from .covers import find_cover
+from .detect import PartyDetector
+from .games import find_other_game, load_known, parse_ignore, parse_manual
+from .i18n import T
+from .ipc import install_pipe_fallback, pipe_numbers
+from .presence import presence_args
+
+def connect_discord(cid):
+    """Подключается к Discord: сначала обычным способом, потом перебором найденных каналов discord-ipc-N
+    (нужно для Discord Phoenix и случаев, когда занят канал номер 0)."""
+    install_pipe_fallback()
+    last = None
+    for pipe in [None] + pipe_numbers():
+        client = Presence(cid) if pipe is None else Presence(cid, pipe=pipe)
+        try:
+            client.connect()
+            return client
+        except Exception as e:
+            last = e
+            try:
+                client.close()
+            except Exception:
+                pass
+    raise last
+
+
+def find_game():
+    for proc in psutil.process_iter(["name"]):
+        name = proc.info.get("name")
+        if name and name.lower() == PROCESS_NAME:
+            return proc
+    return None
+
+
+
+class Worker(threading.Thread):
+    """Следит за игрой и обновляет статус. Сообщения для окна кладёт в emit()."""
+
+    def __init__(self, get_cfg, emit):
+        super().__init__(daemon=True)
+        self.get_cfg = get_cfg
+        self.emit = emit
+        self.stop_event = threading.Event()
+        self._last_log = None
+
+    def log(self, text: str) -> None:
+        if text != self._last_log:          # не спамим одинаковыми строками
+            self._last_log = text
+            self.emit(("log", text))
+
+    def status(self, game: bool, discord: bool) -> None:
+        self.emit(("status", game, discord))
+
+    def _start_cover(self, name, exe_path, cover) -> None:
+        """Ищет обложку в фоне, чтобы не тормозить основной цикл; готовую кладёт в cover."""
+        def work() -> None:
+            url = ""
+            try:
+                url = find_cover(name, exe_path)
+            except Exception:
+                pass
+            cover["url"], cover["name"] = url, name         # сначала ссылка, потом имя
+            self.emit(("cover", name, url))
+            if url:
+                self.emit(("log", T("Обложка найдена: %s") % name))
+            else:
+                self.emit(("log", T("Обложка не найдена: %s") % name))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def run(self) -> None:
+        asyncio.set_event_loop(asyncio.new_event_loop())   # pypresence живёт в этом потоке
+        rpc = None
+        rpc_cid = None
+        failures = 0
+        next_attempt = 0.0
+        game_pid = None
+        detected_at = 0.0
+        last_update = 0.0
+        last_sig = None
+        seen_game = False
+        absent = 0
+        idle_since = time.time()
+        detector = PartyDetector()
+        self.detector = detector
+        last_party_emit = object()
+        last_screen_emit = object()
+        last_place = None
+        place_since = None
+        missions = 0
+        last_mem = time.time()
+        party_next = 0.0
+        known = None
+        other_next = 0.0
+        other_hit = None
+        other_name = None
+        last_other = None
+        last_other_emit = object()
+        cover = {"name": None, "url": ""}
+
+        def disconnect():
+            nonlocal rpc, rpc_cid, last_sig
+            if rpc is not None:
+                try:
+                    rpc.clear()
+                    rpc.close()
+                except Exception:
+                    pass
+            rpc = None
+            rpc_cid = None
+            last_sig = None
+
+        try:
+            while not self.stop_event.is_set():
+                cfg = self.get_cfg()
+                cid = (cfg.get("client_id") or "").strip()
+                proc = find_game()
+                now = time.time()
+                idle_ok = bool(cfg.get("idle_enabled"))
+
+                # --- какой профиль показывать ---
+                if proc is None:
+                    absent += 1
+                    if game_pid is not None:        # игра только что закрылась
+                        game_pid = None
+                        idle_since = now
+                    if not cfg.get("exit_with_game"):
+                        seen_game = False           # включили галочку уже после закрытия игры: не выходим
+                    if seen_game and absent >= EXIT_AFTER_CHECKS:
+                        self.log(T("Игра закрыта, программа завершает работу"))
+                        self.emit(("exit",))
+                        return
+                    mode = "idle" if idle_ok else None
+                    start = int(idle_since)
+                    other_name = None
+                    if cfg.get("other_enabled"):
+                        if cfg.get("other_known") and known is None:
+                            known = load_known()
+                        if now >= other_next:
+                            other_next = now + OTHER_SCAN_EVERY
+                            other_hit = find_other_game(parse_manual(cfg.get("other_games", "")),
+                                                        known or {}, bool(cfg.get("other_known")),
+                                                        bool(cfg.get("other_auto")),
+                                                        parse_ignore(cfg.get("other_ignore", "")))
+                        if other_hit is not None:
+                            oproc, other_name = other_hit
+                            try:
+                                if not oproc.is_running():
+                                    raise psutil.Error
+                                start = int(oproc.create_time())
+                                mode = "other"
+                            except psutil.Error:
+                                other_hit = None
+                                other_next = 0.0
+                                other_name = None
+                    else:
+                        other_hit = None
+                else:
+                    absent = 0
+                    seen_game = True
+                    if proc.pid != game_pid:
+                        game_pid = proc.pid
+                        detected_at = now
+                        last_update = 0.0
+                        last_sig = None
+                        detector.reset()
+                        party_next = 0.0
+                        missions = 0
+                        last_place = None
+                        self.log(T("Игра найдена"))
+                    if now - detected_at < LAUNCH_DELAY:
+                        mode = "idle" if idle_ok else None
+                        start = int(idle_since)
+                    else:
+                        mode = "game"
+                        try:
+                            start = int(proc.create_time())
+                        except psutil.Error:
+                            start = int(detected_at)
+                in_game = proc is not None
+
+                if mode is None:
+                    disconnect()
+                    self.status(in_game, False)
+                    if not in_game:
+                        self.log(T("Игра не запущена, жду..."))
+                    self.stop_event.wait(CHECK_INTERVAL if not in_game else 1)
+                    continue
+
+                if not cid.isdigit():
+                    self.status(in_game, False)
+                    self.log(T("Введите Application ID (только цифры) и нажмите «Сохранить»"))
+                    self.stop_event.wait(CHECK_INTERVAL)
+                    continue
+
+                if rpc is not None and rpc_cid != cid:      # ID сменили в окне
+                    disconnect()
+
+                if rpc is None and now >= next_attempt:
+                    try:
+                        client = connect_discord(cid)
+                        rpc, rpc_cid, failures = client, cid, 0
+                        self.log(T("Подключено к Discord"))
+                    except Exception as e:
+                        failures += 1
+                        delay = min(RPC_BACKOFF_BASE * 2 ** (failures - 1), RPC_BACKOFF_MAX)
+                        next_attempt = now + delay
+                        self.log(T("Не удаётся подключиться к Discord: %s. Повтор через %d сек")
+                                 % (describe_error(e), delay))
+
+                cfg_eff = cfg
+                want_party = bool(cfg.get("party_enabled") and cfg.get("party_auto"))
+                want_place = bool(cfg.get("place_auto") or cfg.get("mission_counter"))
+                if mode != "game" or not (want_party or want_place):
+                    if detector.capture.active:
+                        detector.close()            # распознавание не нужно: освобождаем захват
+                    detector.clear_screen()
+                else:
+                    if now >= party_next:
+                        detector.update(proc.pid, self.log)
+                        try:
+                            every = min(max(int(cfg.get("party_interval", 8)), PARTY_MIN_INTERVAL), 120)
+                        except (TypeError, ValueError):
+                            every = 8
+                        party_next = now + (PARTY_RECHECK if detector.pending() else every)
+                    n = detector.last if want_party else None
+                    if want_party:
+                        if n != last_party_emit:
+                            last_party_emit = n
+                            self.emit(("party", n))
+                        if n:
+                            cfg_eff = dict(cfg, party_current=n, party_max=max(int(cfg.get("party_max", 4)), n))
+                ctx = None
+                if mode == "other":
+                    if other_name != last_other:
+                        self.log(T("Другая игра: %s") % other_name)
+                        cover["name"], cover["url"] = None, ""
+                        if cfg.get("other_cover") and not (cfg.get("other_large_image") or "").strip():
+                            try:
+                                exe_path = oproc.exe()
+                            except (psutil.Error, OSError):
+                                exe_path = ""
+                            self._start_cover(other_name, exe_path, cover)
+                    ctx = {"game": other_name,
+                           "cover": cover["url"] if cover["name"] == other_name else ""}
+                cur_other = other_name if mode == "other" else None
+                if cur_other != last_other_emit:
+                    last_other_emit = cur_other
+                    self.emit(("other", cur_other))             # для предпросмотра в окне
+                last_other = cur_other
+                if mode == "game":
+                    ctx = {"place": detector.place if want_place else None, "missions": missions}
+                    if ctx["place"] != last_place:              # корабль <-> миссия
+                        if last_place == "mission" and ctx["place"] == "ship":
+                            missions += 1                       # вернулись с миссии на корабль
+                            ctx["missions"] = missions
+                        last_place = ctx["place"]
+                        place_since = int(now) if last_place else None
+                    if cfg.get("timer_per_place") and place_since:
+                        start = place_since
+                shown = (ctx["place"], ctx["missions"]) if mode == "game" and ctx else None
+                if shown != last_screen_emit:
+                    last_screen_emit = shown
+                    self.emit(("screen", shown))
+                if now - last_mem >= MEMORY_LOG_EVERY:
+                    last_mem = now
+                    try:
+                        self.emit(("log", T("Память программы: %d МБ") % (
+                            psutil.Process().memory_info().rss // 1048576)))
+                    except Exception:
+                        pass
+
+                if rpc is not None:
+                    args = presence_args(cfg_eff, {"game": "", "idle": "idle_", "other": "other_"}[mode], start, ctx)
+                    sig = json.dumps([mode, {k: v for k, v in args.items() if k != "start"},
+                                      "start" in args], sort_keys=True)
+                    if (sig != last_sig and now - last_update >= MIN_UPDATE_GAP) \
+                            or now - last_update >= PRESENCE_REFRESH:
+                        try:
+                            try:
+                                rpc.update(**args)
+                            except TypeError:       # старая pypresence без параметра name
+                                args.pop("name", None)
+                                rpc.update(**args)
+                                self.log(T("Старая версия pypresence: название игры не меняется. "
+                                         "Обновите: pip install -U pypresence"))
+                            last_sig, last_update = sig, now
+                            self.log(T("Статус обновлён (%s)") % (T("в игре") if mode == "game" else T("другая игра") if mode == "other" else T("ожидание")))
+                        except Exception as e:
+                            self.log(T("Ошибка обновления статуса: %s") % e)
+                            disconnect()
+                self.status(in_game, rpc is not None)
+                self.stop_event.wait(CHECK_INTERVAL)
+        finally:
+            disconnect()
+
