@@ -37,6 +37,7 @@ class InstallerTests(unittest.TestCase):
         txt = I.launch_script(r"C:\App\hd2_rpc.exe")
         self.assertIn('start "" "C:\\App\\hd2_rpc.exe"', txt)
         self.assertIn("ping", txt)
+        self.assertIn("PYINSTALLER_RESET_ENVIRONMENT=1", txt)
 
     def test_paths(self):
         os.environ["LOCALAPPDATA"] = "/x/local"

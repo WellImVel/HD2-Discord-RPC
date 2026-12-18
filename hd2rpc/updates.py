@@ -13,7 +13,7 @@ import subprocess
 import sys
 import tempfile
 
-from .config import APP_VERSION
+from .config import APP_VERSION, child_env
 
 MIN_EXE_SIZE = 1024 * 1024          # настоящий exe заметно больше мегабайта
 MAX_EXE_SIZE = 300 * 1024 * 1024
@@ -114,6 +114,7 @@ def build_swap_script(new_path: str, cur_path: str, tries: int = 60) -> str:
     """Bat-файл: ждёт, пока работающая программа закроется, подменяет exe и запускает его снова."""
     return (
         "@echo off\r\n"
+        "set PYINSTALLER_RESET_ENVIRONMENT=1\r\n"
         "set /a n=0\r\n"
         ":wait\r\n"
         "set /a n+=1\r\n"
@@ -137,7 +138,7 @@ def schedule_replace(new_path: str, cur_path: str) -> None:
     flags = 0
     if sys.platform == "win32":
         flags = subprocess.CREATE_NO_WINDOW | subprocess.DETACHED_PROCESS
-    subprocess.Popen(["cmd", "/c", script], creationflags=flags, close_fds=True)
+    subprocess.Popen(["cmd", "/c", script], creationflags=flags, close_fds=True, env=child_env())
 
 
 def can_self_update() -> bool:

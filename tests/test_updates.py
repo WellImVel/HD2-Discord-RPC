@@ -91,6 +91,7 @@ class UpdateTests(unittest.TestCase):
         self.assertIn('move /y "C:\\app\\new.exe" "C:\\app\\hd2_rpc.exe"', txt)
         self.assertIn('start "" "C:\\app\\hd2_rpc.exe" --minimized', txt)
         self.assertIn("goto wait", txt)
+        self.assertIn("PYINSTALLER_RESET_ENVIRONMENT=1", txt)
         self.assertFalse(updates.can_self_update())                     # из исходников само-обновления нет
 
     def test_errors(self):

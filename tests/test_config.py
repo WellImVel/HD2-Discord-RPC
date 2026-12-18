@@ -39,6 +39,17 @@ class ConfigTests(unittest.TestCase):
         finally:
             sys.argv[0] = old
 
+    def test_child_env_drops_pyinstaller_vars(self):
+        os.environ["_PYI_APPLICATION_HOME_DIR"] = r"C:\\Temp\\_MEI123"
+        os.environ["_MEIPASS2"] = "x"
+        try:
+            env = C.child_env()
+        finally:
+            del os.environ["_PYI_APPLICATION_HOME_DIR"], os.environ["_MEIPASS2"]
+        self.assertFalse([k for k in env if k.startswith(("_PYI", "_MEIPASS"))])
+        self.assertEqual(env["PYINSTALLER_RESET_ENVIRONMENT"], "1")
+        self.assertIn("PATH", env)
+
     def test_profiles(self):
         cfg = C.load_config()
         C.ensure_profiles(cfg)

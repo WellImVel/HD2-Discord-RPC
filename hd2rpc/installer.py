@@ -11,6 +11,8 @@ import subprocess
 import sys
 import tempfile
 
+from .config import child_env
+
 APP_FOLDER = "HD2 Rich Presence"
 EXE_NAME = "hd2_rpc.exe"
 
@@ -84,7 +86,7 @@ def remove_shortcut(lnk: str = "") -> None:
 
 def launch_script(new_exe: str, delay: int = 3) -> str:
     """Bat: подождать, пока закроется текущая копия, и запустить установленную."""
-    return ("@echo off\r\nping 127.0.0.1 -n %d >nul\r\nstart \"\" \"%s\"\r\n"
+    return ("@echo off\r\nset PYINSTALLER_RESET_ENVIRONMENT=1\r\nping 127.0.0.1 -n %d >nul\r\nstart \"\" \"%s\"\r\n"
             "(goto) 2>nul & del \"%%~f0\"\r\n") % (delay + 1, new_exe)
 
 
@@ -93,4 +95,4 @@ def launch_after_exit(new_exe: str) -> None:
     with os.fdopen(fd, "w", encoding="mbcs" if sys.platform == "win32" else "utf-8", newline="") as f:
         f.write(launch_script(new_exe))
     flags = (subprocess.CREATE_NO_WINDOW | subprocess.DETACHED_PROCESS) if sys.platform == "win32" else 0
-    subprocess.Popen(["cmd", "/c", script], creationflags=flags, close_fds=True)
+    subprocess.Popen(["cmd", "/c", script], creationflags=flags, close_fds=True, env=child_env())

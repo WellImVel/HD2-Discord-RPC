@@ -5,7 +5,7 @@ import os
 import sys
 from .i18n import T, set_language
 
-APP_VERSION = "2.1.1"
+APP_VERSION = "2.1.2"
 UPDATE_SOURCE = "WellImVel/HD2-Discord-RPC"      # GitHub-репозиторий, откуда берутся обновления
 APP_NAME = "hd2_rpc"
 APP_TITLE = "Helldivers 2 - Discord Rich Presence"
@@ -181,6 +181,18 @@ def launch_command(flag: str = "--minimized") -> str:
     pythonw = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
     interpreter = pythonw if os.path.exists(pythonw) else sys.executable
     return f'"{interpreter}" "{os.path.abspath(sys.argv[0])}" {flag}'
+
+
+def child_env() -> dict:
+    """Окружение для запуска новой копии программы из работающего exe.
+
+    exe, собранный PyInstaller в один файл, распаковывается во временную папку _MEIxxxx и оставляет в окружении
+    служебные переменные. Если запустить из него другую копию exe с этими переменными, она полезет в
+    папку старой копии, а та удаляется при выходе: ошибка «Failed to load Python DLL». Поэтому для нового
+    процесса переменные чистим и просим загрузчик начать с нуля."""
+    env = {k: v for k, v in os.environ.items() if not (k.startswith("_PYI") or k.startswith("_MEIPASS"))}
+    env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+    return env
 
 
 def set_autostart(enabled: bool) -> None:
