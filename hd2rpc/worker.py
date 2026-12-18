@@ -293,6 +293,7 @@ class Worker(threading.Thread):
                                 self.log(T("Старая версия pypresence: название игры не меняется. "
                                          "Обновите: pip install -U pypresence"))
                             last_sig, last_update = sig, now
+                            self.emit(("sent", mode, start))        # какое время реально ушло в Discord
                             self.log(T("Статус обновлён (%s)") % (T("в игре") if mode == "game" else T("другая игра") if mode == "other" else T("ожидание")))
                         except Exception as e:
                             self.log(T("Ошибка обновления статуса: %s") % e)

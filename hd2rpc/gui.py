@@ -8,17 +8,19 @@ import threading
 import time
 import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
-from .deps import Image, HAVE_PIL, HAVE_WGC, pystray, HAVE_TRAY
+from .deps import Image, ImageDraw, HAVE_PIL, HAVE_WGC, pystray, HAVE_TRAY
 from .assets import ICON_128_B64, ICON_48_B64
 from .games import download_known, load_known, parse_manual
 from .library import exe_for, list_programs
+from .appassets import asset_ids, fetch_asset
 from .covers import download_image
-from .config import APP_NAME, APP_TITLE, APP_VERSION, DEFAULT_PROFILE, PROFILE_KEYS, apply_profile, config_path, ensure_profiles, launch_command, load_config, profile_snapshot, save_config, set_autostart
+from .installer import APP_FOLDER, copy_program, create_shortcut, default_install_dir, launch_after_exit, prompt_mode, same_path
+from .config import UPDATE_SOURCE, APP_NAME, APP_TITLE, APP_VERSION, DEFAULT_PROFILE, PROFILE_KEYS, apply_profile, config_path, ensure_profiles, launch_command, load_config, profile_snapshot, save_config, set_autostart
 from .i18n import T, set_language
 from .worker import Worker, find_game
 from .presence import presence_args
 from .detect import PartyDetector, bring_game_to_front
-from .updates import can_self_update, download_exe, fetch_update_info, is_newer, is_valid_source, schedule_replace
+from .updates import can_self_update, download_exe, fetch_update_info, is_newer, schedule_replace
 
 # ---------------- Окно ----------------
 
@@ -67,7 +69,10 @@ def character_path() -> str:
 
 
 class App:
-    def __init__(self, start_hidden: bool) -> None:
+    def __init__(self, start_hidden: bool, config_existed=None) -> None:
+        if config_existed is None:
+            config_existed = os.path.exists(config_path())
+        self.config_existed = config_existed
         self.cfg = load_config()
         set_language(self.cfg.get("ui_lang", "auto"))
         self.events: "queue.Queue" = queue.Queue()
@@ -108,8 +113,15 @@ class App:
         if start_hidden and self.tray is not None:
             self.root.withdraw()
         self.root.after(300, self._poll)
-        if self.cfg.get("update_check") and (self.cfg.get("update_url") or "").strip():
+        if self.cfg.get("update_check"):
             self.root.after(4000, self.check_updates)
+        if getattr(sys, "frozen", False) and self.cfg.get("autostart"):
+            try:
+                set_autostart(True)             # автозапуск должен вести на ту копию, что работает сейчас
+            except OSError:
+                pass
+        if not start_hidden:
+            self.root.after(700, self._maybe_install_prompt)
 
     # ----- горячие клавиши на любой раскладке -----
     # Tk привязывает Ctrl+C/V/X/A к латинским буквам, поэтому на русской раскладке они не работают.
@@ -415,6 +427,50 @@ class App:
             box.insert("1.0", (text + "\n" if text else "") + "\n".join(lines))
             self.refresh_preview()
 
+    def _asset_photo(self, cid: str, key: str, size: int, circle: bool):
+        """Картинка по ключу из приложения Discord для предпросмотра (грузится в фоне, пока None)."""
+        if not cid.isdigit() or not HAVE_PIL:
+            return None
+        k = (cid, key)
+        if k in self.asset_bytes:
+            data = self.asset_bytes[k]
+            if not data:
+                return None
+            pk = (cid, key, size, circle)
+            if pk not in self.asset_photos:
+                try:
+                    im = Image.open(io.BytesIO(data)).convert("RGBA")
+                    w, h = im.size
+                    side = min(w, h)
+                    im = im.crop(((w - side) // 2, (h - side) // 2, (w + side) // 2, (h + side) // 2))
+                    im = im.resize((size, size), Image.LANCZOS)
+                    if circle:
+                        mask = Image.new("L", (size * 4, size * 4), 0)
+                        ImageDraw.Draw(mask).ellipse((0, 0, size * 4 - 1, size * 4 - 1), fill=255)
+                        im.putalpha(mask.resize((size, size), Image.LANCZOS))
+                    buf = io.BytesIO()
+                    im.save(buf, "PNG")
+                    self.asset_photos[pk] = tk.PhotoImage(data=base64.b64encode(buf.getvalue()))
+                except Exception:
+                    self.asset_photos[pk] = None
+            return self.asset_photos[pk]
+        if k not in self.asset_pending:
+            self.asset_pending.add(k)
+
+            def work() -> None:
+                data = None
+                try:
+                    ids = self.asset_ids_cache.get(cid)
+                    if ids is None:
+                        ids = self.asset_ids_cache[cid] = asset_ids(cid)
+                    data = fetch_asset(cid, key, ids)
+                except Exception:
+                    data = None
+                self.events.put(("assetimg", cid, key, data))
+
+            threading.Thread(target=work, daemon=True).start()
+        return None
+
     def _load_cover(self, url: str) -> None:
         """Качает обложку в фоне для предпросмотра."""
         self.cover_photo = None
@@ -536,11 +592,8 @@ class App:
         self.vars["ui_lang"] = tk.StringVar(value=self.cfg.get("ui_lang", "auto"))
         ttk.Combobox(of, state="readonly", width=8, values=("auto", "ru", "en"),
                      textvariable=self.vars["ui_lang"]).grid(row=6, column=1, sticky="w", **pad)
-        ttk.Label(of, text=T("Обновления: owner/repo или ссылка")).grid(row=7, column=0, sticky="w", **pad)
-        self.vars["update_url"] = tk.StringVar(value=self.cfg.get("update_url", ""))
-        ttk.Entry(of, textvariable=self.vars["update_url"], width=34).grid(row=7, column=1, sticky="ew", **pad)
         urow = ttk.Frame(of)
-        urow.grid(row=8, column=0, columnspan=2, sticky="w", **pad)
+        urow.grid(row=7, column=0, columnspan=2, sticky="w", **pad)
         self._check(urow, "update_check", T("Проверять при запуске"), 0, span=1)
         self._check_at(urow, "update_auto", T("Ставить сами (exe)"), 0, 1)
         ttk.Button(urow, text=T("Проверить обновления") + " (v%s)" % APP_VERSION,
@@ -548,7 +601,7 @@ class App:
         if not HAVE_TRAY:
             ttk.Label(of, text=T("(нет pystray/pillow: значка в трее не будет, "
                                "закрытие окна выключит программу)"),
-                      style="Warn.TLabel").grid(row=9, column=0, columnspan=2, sticky="w", **pad)
+                      style="Warn.TLabel").grid(row=8, column=0, columnspan=2, sticky="w", **pad)
         return of
 
     # ----- тема -----
@@ -651,7 +704,7 @@ class App:
         self.pv_frame.pack(fill="x")
         card = self.pv_card = tk.Frame(self.pv_frame, bd=0, highlightthickness=1)
         card.pack(fill="x", padx=8, pady=8)
-        self.pv_spacer = tk.Frame(card, width=250, height=1, bd=0)   # минимальная ширина карточки
+        self.pv_spacer = tk.Frame(card, width=340, height=1, bd=0)   # минимальная ширина карточки
         self.pv_spacer.pack()
         self.pv_head = tk.Label(card, text=T("Играет в"), anchor="w", font=("Segoe UI Semibold", 9))
         self.pv_head.pack(fill="x", padx=12, pady=(10, 8))
@@ -661,25 +714,31 @@ class App:
         self.pv_img.pack(side="left", anchor="n")
         self.pv_col = tk.Frame(self.pv_row, bd=0)
         self.pv_col.pack(side="left", fill="x", expand=True, padx=(10, 0))
-        self.pv_name = tk.Label(self.pv_col, anchor="w", justify="left", wraplength=150,
+        self.pv_name = tk.Label(self.pv_col, anchor="w", justify="left", wraplength=214,
                                 font=("Segoe UI Semibold", 11))
-        self.pv_details = tk.Label(self.pv_col, anchor="w", justify="left", wraplength=150,
+        self.pv_details = tk.Label(self.pv_col, anchor="w", justify="left", wraplength=214,
                                    font=("Segoe UI", 10))
-        self.pv_state = tk.Label(self.pv_col, anchor="w", justify="left", wraplength=150,
+        self.pv_state = tk.Label(self.pv_col, anchor="w", justify="left", wraplength=214,
                                  font=("Segoe UI", 10))
         self.pv_time = tk.Label(self.pv_col, anchor="w", font=("Segoe UI Semibold", 10))
         self.pv_btns = tk.Frame(card, bd=0)
         self.pv_btns.pack(fill="x", padx=12, pady=(10, 0))
         self.pv_btn_labels = [tk.Label(self.pv_btns, width=30, pady=6, bd=0, font=("Segoe UI Semibold", 10))
                               for _ in range(2)]
-        self.pv_warn = tk.Label(card, anchor="w", justify="left", wraplength=230,
+        self.pv_warn = tk.Label(card, anchor="w", justify="left", wraplength=310,
                                 font=("Segoe UI", 8))
-        self.pv_hint = tk.Label(card, anchor="w", justify="left", wraplength=230,
+        self.pv_hint = tk.Label(card, anchor="w", justify="left", wraplength=310,
                                 font=("Segoe UI", 8),
                                 text=T("Кнопки видят только другие люди: в своём профиле вы их не увидите."))
         self.pv_hint.pack(fill="x", padx=12, pady=(10, 10))
         self.cover_photo = None         # настоящая обложка игры (если нашли)
         self.pv_t0 = time.time()
+        self.pv_start = self.pv_t0      # с какого момента считать время в предпросмотре
+        self.sent_start = {}            # prefix -> время старта, которое реально отправлено в Discord
+        self.asset_bytes = {}           # (id приложения, ключ) -> PNG из Discord (None = нет такой картинки)
+        self.asset_ids_cache = {}       # id приложения -> {ключ: id файла}
+        self.asset_pending = set()
+        self.asset_photos = {}
         self.pv_timer = False
         self.pv_prefix = ""
         self._tick_preview()
@@ -708,11 +767,11 @@ class App:
     def _fmt_elapsed(sec: int) -> str:
         h, rem = divmod(max(sec, 0), 3600)
         m, s = divmod(rem, 60)
-        return "%d:%02d:%02d" % (h, m, s) if h else "%02d:%02d" % (m, s)     # как в Discord
+        return "%d:%02d:%02d" % (h, m, s) if h else "%d:%02d" % (m, s)     # как в Discord
 
     def _tick_preview(self) -> None:
         if self.pv_timer:
-            self.pv_time.configure(text="\U0001F3AE " + self._fmt_elapsed(int(time.time() - self.pv_t0)))
+            self.pv_time.configure(text="\U0001F3AE " + self._fmt_elapsed(int(time.time() - self.pv_start)))
         self.root.after(1000, self._tick_preview)
 
     def refresh_preview(self) -> None:
@@ -743,7 +802,8 @@ class App:
             ctx = {"cover": self.detected_cover if self.detected_other else "",
                    "game": self.detected_other
                    or (parse_manual(cfg.get("other_games", "")) or {"": "Elden Ring"}).popitem()[1]}
-        args = presence_args(cfg, prefix, int(self.pv_t0), ctx)     # ровно то, что уйдёт в Discord
+        self.pv_start = self.sent_start.get(prefix) or self.pv_t0   # то же время, что ушло в Discord
+        args = presence_args(cfg, prefix, int(self.pv_start), ctx)  # ровно то, что уйдёт в Discord
         self.pv_head.configure(text=T("Играет в"))
         name_text = args.get("name") or T("(имя вашего приложения)")
 
@@ -762,20 +822,32 @@ class App:
         self.pv_warn.configure(fg=t["accent2"])
         self.pv_hint.configure(fg=dc["sub"])
 
-        # картинка: у других игр настоящая обложка, иначе значок-заглушка (ключи Discord отсюда не видны)
+        # картинки: настоящие из вашего приложения Discord (по ключу), у других игр ещё и обложка
         c = self.pv_img
         c.delete("all")
         c.create_rectangle(0, 0, 72, 72, fill=dc["art"], outline=dc["line"])
-        cover_ok = prefix == "other_" and self.cover_photo is not None and (args.get("large_image") or "").startswith("http")
-        if cover_ok:
-            c.create_image(36, 36, image=self.cover_photo)
-        elif args.get("large_image") and self.icon48 is not None:
-            c.create_image(36, 36, image=self.icon48)
+        cid = (cfg.get("client_id") or "").strip()
+        large = args.get("large_image") or ""
+        photo = None
+        if large.startswith("http"):
+            photo = self.cover_photo if prefix == "other_" else None
+        elif large:
+            photo = self._asset_photo(cid, large, 72, False)
+        if photo is not None:
+            c.create_image(36, 36, image=photo)
+        elif large and self.icon48 is not None and not large.startswith("http"):
+            c.create_image(36, 36, image=self.icon48)      # пока картинка грузится или ключа нет в Discord
         else:
             c.create_text(36, 36, text=T("нет\nкартинки"), fill=dc["sub"], font=("Segoe UI", 8),
                           justify="center")
-        if args.get("small_image"):
-            c.create_oval(48, 48, 72, 72, fill=t["accent"], outline=dc["card"], width=3)
+        small = args.get("small_image") or ""
+        if small:
+            c.create_oval(46, 46, 72, 72, fill=dc["card"], outline=dc["card"])
+            sp = self._asset_photo(cid, small, 22, True) if not small.startswith("http") else None
+            if sp is not None:
+                c.create_image(59, 59, image=sp)
+            else:
+                c.create_oval(48, 48, 70, 70, fill=t["accent"], outline=dc["card"])
 
         # тексты
         state = args.get("state") or ""
@@ -786,7 +858,7 @@ class App:
             lbl.pack_forget()
         for lbl, text in ((self.pv_name, name_text), (self.pv_details, args.get("details") or ""),
                           (self.pv_state, state),
-                          (self.pv_time, "\U0001F3AE " + self._fmt_elapsed(int(time.time() - self.pv_t0))
+                          (self.pv_time, "\U0001F3AE " + self._fmt_elapsed(int(time.time() - self.pv_start))
                            if self.pv_timer else "")):
             if text:
                 lbl.configure(text=text)
@@ -927,6 +999,13 @@ class App:
                         self.detected_cover, self.cover_photo = "", None
                     self.detected_other = ev[1]
                     self.refresh_preview()
+                elif ev[0] == "sent":
+                    self.sent_start[{"game": "", "idle": "idle_", "other": "other_"}[ev[1]]] = ev[2]
+                    self.refresh_preview()
+                elif ev[0] == "assetimg":
+                    self.asset_pending.discard((ev[1], ev[2]))
+                    self.asset_bytes[(ev[1], ev[2])] = ev[3] or b""
+                    self.refresh_preview()
                 elif ev[0] == "cover":
                     if ev[1] == self.detected_other:
                         self.detected_cover = ev[2]
@@ -975,9 +1054,6 @@ class App:
             messagebox.showerror(APP_TITLE, T("Размер группы: от 1 до 99, и «сейчас» не больше «из»."))
             return False
         cfg["party_current"], cfg["party_max"] = cur, mx
-        if cfg.get("update_url") and not is_valid_source(cfg["update_url"]):
-            messagebox.showerror(APP_TITLE, T("Для обновлений укажите «владелец/репозиторий» GitHub или ссылку на http:// / https://"))
-            return False
         try:
             cfg["party_interval"] = int(self.vars["party_interval"].get())
             if not 5 <= cfg["party_interval"] <= 120:
@@ -1149,9 +1225,94 @@ class App:
 
         self.root.after(2000, finish)
 
+    # ----- установка -----
+    def _maybe_install_prompt(self) -> None:
+        mode = prompt_mode(self.cfg, getattr(sys, "frozen", False) or bool(os.environ.get("HD2_RPC_FORCE_INSTALL")),
+                           self.config_existed)
+        if mode:
+            self.show_install_dialog(mode)
+
+    def show_install_dialog(self, mode: str) -> None:
+        win = tk.Toplevel(self.root)
+        win.title(T("Установка"))
+        win.configure(bg=self.t["bg"])
+        win.transient(self.root)
+        win.resizable(False, False)
+        body = ttk.Frame(win, padding=14)
+        body.pack(fill="both", expand=True)
+        path_var = tk.StringVar(value=default_install_dir())
+        menu_var = tk.BooleanVar(value=True)
+        if mode == "first":
+            ttk.Label(body, text=T("Куда поставить программу?"), style="Title.TLabel").pack(anchor="w")
+            ttk.Label(body, style="Sub.TLabel", wraplength=420, justify="left",
+                      text=T("Настройки хранятся отдельно и не потеряются. Программу можно запускать и без установки.")
+                      ).pack(anchor="w", pady=(2, 8))
+            row = ttk.Frame(body)
+            row.pack(fill="x")
+            ttk.Entry(row, textvariable=path_var, width=48).pack(side="left", fill="x", expand=True)
+
+            def browse() -> None:
+                d = filedialog.askdirectory(parent=win, initialdir=path_var.get() if os.path.isdir(path_var.get())
+                                            else os.path.expanduser("~"))
+                if d:
+                    path_var.set(os.path.join(d.replace("/", os.sep), APP_FOLDER)
+                                 if os.path.basename(d).lower() != APP_FOLDER.lower() else d.replace("/", os.sep))
+
+            ttk.Button(row, text=T("Обзор…"), command=browse).pack(side="left", padx=(8, 0))
+        else:
+            ttk.Label(body, text=T("Программа обновлена"), style="Title.TLabel").pack(anchor="w")
+            ttk.Label(body, style="Sub.TLabel", wraplength=420, justify="left",
+                      text=T("Она останется там, где лежит сейчас. Добавить её в меню Пуск?")).pack(anchor="w", pady=(2, 8))
+        ttk.Checkbutton(body, text=T("Добавить в меню Пуск"), variable=menu_var).pack(anchor="w", pady=(10, 0))
+        bar = ttk.Frame(body)
+        bar.pack(fill="x", pady=(14, 0))
+
+        def go(install: bool) -> None:
+            win.destroy()
+            if install:
+                self.do_install(mode, path_var.get() if mode == "first" else "", menu_var.get())
+            else:
+                self.cfg["install_choice"] = "portable"
+                self.cfg["start_menu"] = False
+                save_config(self.cfg)
+
+        ttk.Button(bar, text=T("Установить") if mode == "first" else T("Готово"), style="Accent.TButton",
+                   command=lambda: go(True)).pack(side="left")
+        ttk.Button(bar, text=T("Не устанавливать") if mode == "first" else T("Не нужно"),
+                   command=lambda: go(False)).pack(side="left", padx=8)
+        win.update_idletasks()
+        win.geometry("+%d+%d" % (self.root.winfo_rootx() + 60, self.root.winfo_rooty() + 80))
+        win.grab_set()
+
+    def do_install(self, mode: str, dest_dir: str, start_menu: bool, cur: str = "") -> bool:
+        """Копирует exe в выбранную папку (первый запуск), делает ярлык; если переехали, запускает копию."""
+        cur = cur or sys.executable
+        target, moved = cur, False
+        try:
+            if mode == "first" and dest_dir.strip():
+                target = copy_program(cur, dest_dir)
+                moved = not same_path(target, cur)
+        except OSError as e:
+            messagebox.showerror(APP_TITLE, T("Не удалось скопировать программу: %s") % e)
+            return False
+        menu_ok = create_shortcut(target) if start_menu else False
+        if start_menu and not menu_ok:
+            messagebox.showwarning(APP_TITLE, T("Не удалось создать ярлык в меню Пуск."))
+        self.cfg["install_choice"] = "installed" if mode == "first" else "portable"
+        self.cfg["start_menu"] = bool(menu_ok)
+        save_config(self.cfg)
+        if moved:
+            launch_after_exit(target)
+            messagebox.showinfo(APP_TITLE, T("Программа установлена: %s\nСейчас она запустится из новой папки. "
+                                           "Скачанный файл можно удалить.") % target)
+            self.quit()
+        else:
+            self.log(T("Установка: ярлык в меню Пуск создан") if menu_ok else T("Установка: готово"))
+        return True
+
     # ----- обновления -----
     def check_updates(self, manual: bool = False) -> None:
-        url = (self.vars["update_url"].get() if "update_url" in self.vars else self.cfg.get("update_url", "")).strip()
+        url = (self.cfg.get("update_url") or "").strip() or UPDATE_SOURCE
         if not url:
             if manual:
                 self.log(T("Проверка обновлений: ссылка не задана (вкладка «Программа»)"))

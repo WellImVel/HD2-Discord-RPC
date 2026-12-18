@@ -6,6 +6,7 @@ import sys
 from .i18n import T, set_language
 
 APP_VERSION = "2.0.1"
+UPDATE_SOURCE = "WellImVel/HD2-Discord-RPC"      # GitHub-репозиторий, откуда берутся обновления
 APP_NAME = "hd2_rpc"
 APP_TITLE = "Helldivers 2 - Discord Rich Presence"
 PROCESS_NAME = "helldivers2.exe"
@@ -91,7 +92,9 @@ DEFAULTS = {
     "exit_with_game": False,
     "theme": "gold",
     "ui_lang": "auto",              # язык окна: auto / ru / en
-    "update_url": "",               # ссылка на файл с номером последней версии (пусто = не проверять)
+    "update_url": "",               # необязательно: свой источник вместо UPDATE_SOURCE (owner/repo или ссылка)
+    "install_choice": "",           # "" = ещё не спрашивали, "installed" / "portable"
+    "start_menu": False,            # есть ярлык в меню Пуск
     "update_auto": False,           # скачивать и ставить новую версию без вопросов
     "update_check": True,           # проверять при запуске, если ссылка задана
 
@@ -101,7 +104,7 @@ DEFAULTS = {
 }
 
 # что входит в профиль: всё про вид статуса, но не программа, не ID и не тема
-NOT_IN_PROFILE = {"other_enabled", "other_known", "other_auto", "other_cover", "other_games", "other_ignore", "other_details", "other_state", "other_large_image", "other_large_text", "other_show_timer", "client_id", "autostart", "start_minimized", "exit_with_game", "theme", "ui_lang", "update_url", "update_check", "update_auto",
+NOT_IN_PROFILE = {"other_enabled", "other_known", "other_auto", "other_cover", "other_games", "other_ignore", "other_details", "other_state", "other_large_image", "other_large_text", "other_show_timer", "client_id", "autostart", "start_minimized", "exit_with_game", "theme", "ui_lang", "update_url", "update_check", "update_auto", "install_choice", "start_menu",
                   "party_interval", "profiles", "active_profile"}
 PROFILE_KEYS = [k for k in DEFAULTS if k not in NOT_IN_PROFILE]
 DEFAULT_PROFILE = "Основной"

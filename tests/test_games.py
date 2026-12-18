@@ -186,7 +186,7 @@ class WorkerOtherTests(unittest.TestCase):
         worker.OTHER_SCAN_EVERY = 0
         games.psutil.process_iter = lambda attrs=None: iter(state["procs"])
         cfg = dict(DEFAULTS, client_id="123", other_enabled=True, other_games="eldenring.exe = Elden Ring",
-                   idle_enabled=False, other_details="", exit_with_game=False)
+                   idle_enabled=False, other_details="", exit_with_game=False, other_cover=False)
         events = []
         w = worker.Worker(lambda: cfg, events.append)
         w.start()

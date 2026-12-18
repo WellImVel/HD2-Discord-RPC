@@ -1,9 +1,9 @@
 """Необязательные зависимости (программа работает и без них, теряя часть функций)."""
 import sys
 
-__all__ = ["np", "HAVE_NUMPY", "Image", "HAVE_PIL", "WindowsCapture", "HAVE_WGC", "pystray", "HAVE_TRAY"]
+__all__ = ["np", "HAVE_NUMPY", "Image", "ImageDraw", "HAVE_PIL", "WindowsCapture", "HAVE_WGC", "pystray", "HAVE_TRAY"]
 
-np = Image = WindowsCapture = pystray = None
+np = Image = ImageDraw = WindowsCapture = pystray = None
 
 try:  # numpy нужен только для распознавания отряда по экрану
     import numpy as np
@@ -11,7 +11,7 @@ try:  # numpy нужен только для распознавания отря
 except Exception:
     HAVE_NUMPY = False
 try:  # pillow нужен для значка в трее и картинки персонажа
-    from PIL import Image
+    from PIL import Image, ImageDraw
     HAVE_PIL = True
 except Exception:
     HAVE_PIL = False
