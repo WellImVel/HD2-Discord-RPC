@@ -5,7 +5,7 @@ import os
 import sys
 from .i18n import T, set_language
 
-APP_VERSION = "2.0.1"
+APP_VERSION = "2.1.1"
 UPDATE_SOURCE = "WellImVel/HD2-Discord-RPC"      # GitHub-репозиторий, откуда берутся обновления
 APP_NAME = "hd2_rpc"
 APP_TITLE = "Helldivers 2 - Discord Rich Presence"
