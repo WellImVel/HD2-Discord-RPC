@@ -13,9 +13,10 @@ from .assets import ICON_128_B64, ICON_48_B64
 from .games import download_known, load_known, parse_manual
 from .library import exe_for, list_programs
 from .appassets import asset_ids, fetch_asset
+from . import appicon
 from .covers import download_image
 from .installer import APP_FOLDER, copy_program, create_shortcut, default_install_dir, launch_after_exit, prompt_mode, same_path
-from .config import UPDATE_SOURCE, APP_NAME, APP_TITLE, APP_VERSION, DEFAULT_PROFILE, PROFILE_KEYS, apply_profile, config_path, ensure_profiles, launch_command, load_config, profile_snapshot, save_config, set_autostart
+from .config import DEFAULT_HEADER, UPDATE_SOURCE, APP_NAME, APP_TITLE, APP_VERSION, DEFAULT_PROFILE, PROFILE_KEYS, apply_profile, config_path, ensure_profiles, launch_command, load_config, profile_snapshot, save_config, set_autostart
 from .i18n import T, set_language
 from .worker import Worker, find_game
 from .presence import presence_args
@@ -37,6 +38,7 @@ TEXT_FIELDS = [
 # Палитры. Цвета взяты с референсов персонажа:
 #   gold     - белый/чёрный/золотой с оранжевыми плавниками
 #   graffiti - тёмно-синий с розовой и голубой краской, терракотовые крылья
+#   crimson  - чёрно-малиновая, под иконку программы
 THEMES = {
     "gold": {
         "name": "Белая с золотом",
@@ -52,15 +54,27 @@ THEMES = {
         "entry": "#2f3050", "btn": "#2f3050", "border": "#44466a",
         "ok": "#5fd3a0", "log_bg": "#15162a",
     },
+    # красно-чёрная, под иконку: малиновый фон иконки, чёрный мех, красные глаза
+    "crimson": {
+        "name": "Малиновая ночь",
+        "bg": "#16101a", "panel": "#201522", "fg": "#f3e7eb", "muted": "#9b8590",
+        "accent": "#e2415f", "accent2": "#ff7a8c", "accent_fg": "#ffffff",
+        "entry": "#2c1d2f", "btn": "#2c1d2f", "border": "#4d2c40",
+        "ok": "#6fd6a0", "log_bg": "#100a13",
+    },
 }
 THEME_BY_NAME = {t["name"]: key for key, t in THEMES.items()}
 
 
 
-CHAR_MAX = (240, 340)       # максимальный размер картинки персонажа в окне
+CHAR_STORE = (1400, 1400)   # во сколько пикселей храним выбранную картинку персонажа
+CHAR_MAX_W = 460            # самая широкая картинка в окне (дальше окно слишком широкое)
 
 
 def tray_image():
+    custom = appicon.load_custom()
+    if custom is not None:
+        return custom
     return Image.open(io.BytesIO(base64.b64decode(ICON_128_B64))).convert("RGBA")
 
 
@@ -88,15 +102,25 @@ class App:
         self.theme_key = self.cfg["theme"] if self.cfg["theme"] in THEMES else "gold"
 
         self.root = tk.Tk()
-        self.root.title(APP_TITLE)
+        self.root.title(APP_TITLE)       # настоящее название ставит apply_titles()
         self.root.resizable(False, False)
         self.style = ttk.Style(self.root)
         try:
             self.icon48 = tk.PhotoImage(data=ICON_48_B64)
             self.icon128 = tk.PhotoImage(data=ICON_128_B64)
-            self.root.iconphoto(True, self.icon128)
         except tk.TclError:
             self.icon48 = self.icon128 = None
+        for key in ("app_title", "app_subtitle"):
+            self.vars[key] = tk.StringVar(value=self.cfg.get(key, ""))
+            self.vars[key].trace_add("write", lambda *_: self.apply_titles())
+        self.app48 = self.app128 = self.app64 = None      # значок программы (свой или стандартный)
+        self.header_icon = self.icon_prev = self.theme_box = self.custom_win = None
+        self._load_app_icons()
+        if self.app128 is not None:
+            try:
+                self.root.iconphoto(True, self.app128)
+            except tk.TclError:
+                pass
 
         self._build_ui()
         self._bind_layout_keys()
@@ -218,13 +242,16 @@ class App:
         # шапка
         self.header = ttk.Frame(root, padding=(14, 8))
         self.header.grid(row=0, column=0, columnspan=2, sticky="ew")
-        if self.icon48 is not None:
-            self.header_icon = tk.Label(self.header, image=self.icon48, bd=0)
+        if self.app48 is not None:
+            self.header_icon = tk.Label(self.header, image=self.app48, bd=0)
             self.header_icon.grid(row=0, column=0, rowspan=2, padx=(0, 12))
         else:
             self.header_icon = None
-        ttk.Label(self.header, text="Helldivers 2", style="Title.TLabel").grid(row=0, column=1, sticky="w")
-        ttk.Label(self.header, text="Discord Rich Presence", style="Sub.TLabel").grid(row=1, column=1, sticky="w")
+        self.header_title = ttk.Label(self.header, text=DEFAULT_HEADER[0], style="Title.TLabel")
+        self.header_title.grid(row=0, column=1, sticky="w")
+        self.header_sub = ttk.Label(self.header, text=DEFAULT_HEADER[1], style="Sub.TLabel")
+        self.header_sub.grid(row=1, column=1, sticky="w")
+        self.apply_titles()
 
         # цветная полоса под шапкой
         self.stripe = tk.Frame(root, height=4, bd=0)
@@ -234,14 +261,14 @@ class App:
         self.stripe_a.place(relx=0, rely=0, relwidth=0.5, relheight=1)
         self.stripe_b.place(relx=0.5, rely=0, relwidth=0.5, relheight=1)
 
-        # левая колонка: картинка персонажа (необязательная) и предпросмотр
-        self.side = ttk.Frame(root, padding=(12, 10, 0, 10))
-        self.side.grid(row=2, column=0, sticky="n")
+        # правая колонка: картинка персонажа (необязательная) и предпросмотр
+        self.side = ttk.Frame(root, padding=(0, 10, 14, 10))
+        self.side.grid(row=2, column=1, sticky="n")
         self.char_lbl = tk.Label(self.side, bd=0)
         self._build_preview(self.side)
 
         main = ttk.Frame(root, padding=(10, 6))
-        main.grid(row=2, column=1, sticky="nsew")
+        main.grid(row=2, column=0, sticky="nsew")
 
         # состояние одной строкой
         top = ttk.Frame(main)
@@ -575,25 +602,16 @@ class App:
         ttk.Button(of, text=T("Запускаться вместе с игрой (Steam)…"),
                    command=self.show_steam_dialog).grid(row=3, column=0, columnspan=2, sticky="w", **pad)
 
-        ttk.Label(of, text=T("Тема")).grid(row=4, column=0, sticky="w", **pad)
-        self.theme_box = ttk.Combobox(of, state="readonly", width=24,
-                                      values=[T(t["name"]) for t in THEMES.values()])
-        self.theme_box.set(T(self.t["name"]))
-        self.theme_box.grid(row=4, column=1, sticky="w", **pad)
-        self.theme_box.bind("<<ComboboxSelected>>", self._on_theme_selected)
-
-        if HAVE_PIL:
-            ttk.Label(of, text=T("Персонаж")).grid(row=5, column=0, sticky="w", **pad)
-            cb = ttk.Frame(of)
-            cb.grid(row=5, column=1, sticky="w", **pad)
-            ttk.Button(cb, text=T("Выбрать картинку…"), command=self.choose_character).pack(side="left")
-            ttk.Button(cb, text=T("Убрать"), command=self.remove_character).pack(side="left", padx=6)
-        ttk.Label(of, text="Язык / Language").grid(row=6, column=0, sticky="w", **pad)
+        ttk.Button(of, text=T("Кастомизация…"), command=self.show_custom_dialog).grid(
+            row=4, column=0, columnspan=2, sticky="w", **pad)
+        lrow = ttk.Frame(of)
+        lrow.grid(row=5, column=0, columnspan=2, sticky="w", **pad)
+        ttk.Label(lrow, text="Язык / Language").pack(side="left")
         self.vars["ui_lang"] = tk.StringVar(value=self.cfg.get("ui_lang", "auto"))
-        ttk.Combobox(of, state="readonly", width=8, values=("auto", "ru", "en"),
-                     textvariable=self.vars["ui_lang"]).grid(row=6, column=1, sticky="w", **pad)
+        ttk.Combobox(lrow, state="readonly", width=8, values=("auto", "ru", "en"),
+                     textvariable=self.vars["ui_lang"]).pack(side="left", padx=(10, 0))
         urow = ttk.Frame(of)
-        urow.grid(row=7, column=0, columnspan=2, sticky="w", **pad)
+        urow.grid(row=6, column=0, columnspan=2, sticky="w", **pad)
         self._check(urow, "update_check", T("Проверять при запуске"), 0, span=1)
         self._check_at(urow, "update_auto", T("Ставить сами (exe)"), 0, 1)
         ttk.Button(urow, text=T("Проверить обновления") + " (v%s)" % APP_VERSION,
@@ -601,11 +619,13 @@ class App:
         if not HAVE_TRAY:
             ttk.Label(of, text=T("(нет pystray/pillow: значка в трее не будет, "
                                "закрытие окна выключит программу)"),
-                      style="Warn.TLabel").grid(row=8, column=0, columnspan=2, sticky="w", **pad)
+                      style="Warn.TLabel").grid(row=7, column=0, columnspan=2, sticky="w", **pad)
         return of
 
     # ----- тема -----
     def _on_theme_selected(self, _event=None) -> None:
+        if self.theme_box is None:
+            return
         key = {T(t["name"]): k for k, t in THEMES.items()}.get(self.theme_box.get())
         if key:
             self.apply_theme(key)
@@ -695,8 +715,12 @@ class App:
         self.party_lbl.configure(bg=t["bg"], fg=t["muted"])
         self.refresh_status()
         self.refresh_preview()
-        if self.theme_box.get() != T(t["name"]):
+        if self.theme_box is not None and self.theme_box.get() != T(t["name"]):
             self.theme_box.set(T(t["name"]))
+        if self.custom_win is not None:
+            self.custom_win.configure(bg=t["bg"])
+            if self.icon_prev is not None:
+                self.icon_prev.configure(bg=t["entry"])
 
     # ----- предпросмотр -----
     def _build_preview(self, parent) -> None:
@@ -916,12 +940,172 @@ class App:
         self.discord_lbl.configure(text=T("● Discord подключён") if discord else T("● Discord не подключён"),
                                    fg=t["ok"] if discord else t["muted"])
 
+    # ----- иконка программы -----
+    def show_custom_dialog(self) -> None:
+        """Окно «Кастомизация»: тема, картинка персонажа, иконка программы."""
+        if self.custom_win is not None:
+            try:
+                self.custom_win.lift()
+                self.custom_win.focus_force()
+                return
+            except tk.TclError:
+                self.custom_win = None
+        win = tk.Toplevel(self.root)
+        self.custom_win = win
+        win.title(T("Кастомизация"))
+        win.configure(bg=self.t["bg"])
+        win.resizable(False, False)
+        win.transient(self.root)
+        pad = {"padx": 8, "pady": 5}
+        f = ttk.Frame(win, padding=14)
+        f.grid()
+
+        ttk.Label(f, text=T("Тема")).grid(row=0, column=0, sticky="w", **pad)
+        self.theme_box = ttk.Combobox(f, state="readonly", width=24,
+                                      values=[T(t["name"]) for t in THEMES.values()])
+        self.theme_box.set(T(self.t["name"]))
+        self.theme_box.grid(row=0, column=1, sticky="w", **pad)
+        self.theme_box.bind("<<ComboboxSelected>>", self._on_theme_selected)
+
+        nb = ttk.LabelFrame(f, text=T("Название"), padding=(10, 8))
+        nb.grid(row=1, column=0, columnspan=2, sticky="ew", padx=8, pady=(6, 4))
+        ttk.Label(nb, text=T("Заголовок")).grid(row=0, column=0, sticky="w", padx=(0, 10), pady=3)
+        ttk.Entry(nb, textvariable=self.vars["app_title"], width=30).grid(row=0, column=1, sticky="w")
+        ttk.Label(nb, text=T("Подпись")).grid(row=1, column=0, sticky="w", padx=(0, 10), pady=3)
+        ttk.Entry(nb, textvariable=self.vars["app_subtitle"], width=30).grid(row=1, column=1, sticky="w")
+        ttk.Button(nb, text=T("Сбросить"), command=self.reset_titles).grid(row=0, column=2, rowspan=2, padx=(12, 0))
+        ttk.Label(nb, style="Hint.TLabel", justify="left", wraplength=340,
+                  text=T("Видно в шапке окна, в заголовке окна и в подсказке значка трея. "
+                         "Пусто = стандартное. Не влияет на то, что видят в Discord.")).grid(
+            row=2, column=0, columnspan=3, sticky="w", pady=(6, 0))
+
+        if HAVE_PIL:
+            ttk.Label(f, text=T("Персонаж")).grid(row=2, column=0, sticky="w", **pad)
+            cb = ttk.Frame(f)
+            cb.grid(row=2, column=1, sticky="w", **pad)
+            ttk.Button(cb, text=T("Выбрать картинку…"), command=self.choose_character).pack(side="left")
+            ttk.Button(cb, text=T("Убрать"), command=self.remove_character).pack(side="left", padx=6)
+
+            box = ttk.LabelFrame(f, text=T("Иконка программы"), padding=(10, 8))
+            box.grid(row=3, column=0, columnspan=2, sticky="ew", padx=8, pady=(10, 4))
+            self.icon_prev = tk.Label(box, image=self.app64, bd=0, bg=self.t["entry"], width=76, height=76)
+            self.icon_prev.grid(row=0, column=0, rowspan=2, padx=(0, 14))
+            ttk.Button(box, text=T("Выбрать…"), command=self.choose_app_icon).grid(row=0, column=1, sticky="ew")
+            ttk.Button(box, text=T("Сбросить"), command=self.reset_app_icon).grid(
+                row=1, column=1, sticky="ew", pady=(6, 0))
+            ttk.Label(box, justify="left", style="Hint.TLabel", wraplength=300,
+                      text=T("Значок окна, трея и ярлыка в меню Пуск. "
+                             "Файл hd2_rpc.exe в Проводнике свою иконку не меняет: она вшита при сборке.")).grid(
+                row=2, column=0, columnspan=2, sticky="w", pady=(8, 0))
+        ttk.Button(f, text=T("Закрыть"), command=win.destroy).grid(row=4, column=0, columnspan=2, sticky="e", **pad)
+
+        def closed(event) -> None:
+            if event.widget is win:
+                self.custom_win = self.theme_box = self.icon_prev = None
+        win.bind("<Destroy>", closed)
+        win.update_idletasks()
+        win.geometry("+%d+%d" % (self.root.winfo_rootx() + 80, self.root.winfo_rooty() + 90))
+
+    def _load_app_icons(self) -> None:
+        """Готовит значки окна: свой (если выбран) или стандартный."""
+        custom = appicon.load_custom()
+        try:
+            if custom is not None:
+                self.app48 = tk.PhotoImage(data=base64.b64encode(appicon.to_png_bytes(custom, 48)))
+                self.app64 = tk.PhotoImage(data=base64.b64encode(appicon.to_png_bytes(custom, 64)))
+                self.app128 = tk.PhotoImage(data=base64.b64encode(appicon.to_png_bytes(custom, 128)))
+            else:
+                self.app48, self.app128 = self.icon48, self.icon128
+                self.app64 = self.icon48
+        except (tk.TclError, OSError):
+            self.app48, self.app128, self.app64 = self.icon48, self.icon128, self.icon48
+
+    def window_title(self) -> str:
+        title = self.vars["app_title"].get().strip() or DEFAULT_HEADER[0]
+        sub = self.vars["app_subtitle"].get().strip() or DEFAULT_HEADER[1]
+        return "%s - %s" % (title, sub)
+
+    def apply_titles(self) -> None:
+        """Название в шапке, в заголовке окна и в подсказке значка трея."""
+        title = self.vars["app_title"].get().strip() or DEFAULT_HEADER[0]
+        sub = self.vars["app_subtitle"].get().strip() or DEFAULT_HEADER[1]
+        self.header_title.configure(text=title)
+        self.header_sub.configure(text=sub)
+        self.root.title(self.window_title())
+        if self.tray is not None:
+            try:
+                self.tray.title = self.window_title()
+            except Exception:
+                pass
+
+    def reset_titles(self) -> None:
+        self.vars["app_title"].set("")
+        self.vars["app_subtitle"].set("")
+
+    def apply_app_icon(self) -> None:
+        self._load_app_icons()
+        if self.app128 is not None:
+            try:
+                self.root.iconphoto(True, self.app128)
+            except tk.TclError:
+                pass
+        if self.header_icon is not None and self.app48 is not None:
+            self.header_icon.configure(image=self.app48)
+        if self.icon_prev is not None and self.app64 is not None:
+            self.icon_prev.configure(image=self.app64)
+        if self.tray is not None:
+            try:
+                self.tray.icon = tray_image()
+            except Exception:
+                pass
+
+    def _refresh_shortcut(self) -> None:
+        """Если ярлык в меню Пуск уже есть, пересоздаём его с новой иконкой (в фоне)."""
+        if not (getattr(sys, "frozen", False) and self.cfg.get("start_menu")):
+            return
+        icon = appicon.ico_path() if appicon.has_custom() else ""
+        threading.Thread(target=create_shortcut, args=(sys.executable,),
+                         kwargs={"icon": icon}, daemon=True).start()
+
+    def choose_app_icon(self) -> None:
+        path = filedialog.askopenfilename(
+            title=T("Иконка программы"),
+            filetypes=[(T("Изображения"), "*.png *.jpg *.jpeg *.webp *.bmp *.gif *.ico"), (T("Все файлы"), "*.*")])
+        if not path:
+            return
+        try:
+            appicon.set_custom(path)
+        except Exception as e:
+            messagebox.showerror(APP_TITLE, T("Не удалось открыть картинку:\n%s") % e)
+            return
+        self.apply_app_icon()
+        self._refresh_shortcut()
+        self.log(T("Иконка программы обновлена"))
+
+    def reset_app_icon(self) -> None:
+        appicon.clear_custom()
+        self.apply_app_icon()
+        self._refresh_shortcut()
+        self.log(T("Иконка программы сброшена"))
+
     # ----- картинка персонажа -----
+    def _char_limits(self):
+        """Сколько места можно отдать картинке персонажа: окно растёт вместе с ней, но не выше экрана."""
+        self.root.update_idletasks()
+        sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
+        used = (self.header.winfo_reqheight() + 4 + self.pv_frame.winfo_reqheight()
+                + 20 + 10 + 40)            # шапка, полоса, предпросмотр, отступы, запас
+        max_h = max(sh - 90 - used, 140)
+        max_w = max(min(CHAR_MAX_W, sw - 760), 200)
+        return max_w, max_h
+
     def load_character(self) -> None:
         try:
-            if HAVE_PIL:        # подгоняем размер, чтобы окно не вылезало за экран
+            if HAVE_PIL:
                 im = Image.open(character_path()).convert("RGBA")
-                im.thumbnail(CHAR_MAX, Image.LANCZOS)
+                mw, mh = self._char_limits()
+                k = min(mw / im.width, mh / im.height)       # вписываем по ширине и высоте (и растягиваем маленькую)
+                im = im.resize((max(1, round(im.width * k)), max(1, round(im.height * k))), Image.LANCZOS)
                 buf = io.BytesIO()
                 im.save(buf, "PNG")
                 self.char_img = tk.PhotoImage(data=base64.b64encode(buf.getvalue()))
@@ -933,6 +1117,18 @@ class App:
             self.char_img = None
             self.char_lbl.pack_forget()
 
+    def _refit_window(self) -> None:
+        """Окно подстраивается под размер картинки."""
+        x, y = self.root.winfo_x(), self.root.winfo_y()
+        self.log_frame.grid()
+        self.root.geometry("")
+        self._place_window()
+        self.root.update_idletasks()
+        w, h = self.root.winfo_reqwidth(), self.root.winfo_reqheight()
+        x = min(max(x, 0), max(self.root.winfo_screenwidth() - w, 0))     # окно остаётся на месте, если помещается
+        y = min(max(y, 0), max(self.root.winfo_screenheight() - h - 60, 0))
+        self.root.geometry("+%d+%d" % (x, y))
+
     def choose_character(self) -> None:
         path = filedialog.askopenfilename(
             title=T("Картинка персонажа"),
@@ -941,12 +1137,13 @@ class App:
             return
         try:
             im = Image.open(path).convert("RGBA")
-            im.thumbnail(CHAR_MAX, Image.LANCZOS)
+            im.thumbnail(CHAR_STORE, Image.LANCZOS)
             im.save(character_path(), "PNG")
         except Exception as e:
             messagebox.showerror(APP_TITLE, T("Не удалось открыть картинку:\n%s") % e)
             return
         self.load_character()
+        self._refit_window()
         self.log(T("Картинка персонажа обновлена"))
 
     def remove_character(self) -> None:
@@ -955,6 +1152,7 @@ class App:
         except OSError:
             pass
         self.load_character()
+        self._refit_window()
 
     # ----- журнал и события -----
     def _log_to_file(self, line: str) -> None:
@@ -1295,7 +1493,7 @@ class App:
         except OSError as e:
             messagebox.showerror(APP_TITLE, T("Не удалось скопировать программу: %s") % e)
             return False
-        menu_ok = create_shortcut(target) if start_menu else False
+        menu_ok = create_shortcut(target, icon=appicon.ico_path() if appicon.has_custom() else "") if start_menu else False
         if start_menu and not menu_ok:
             messagebox.showwarning(APP_TITLE, T("Не удалось создать ярлык в меню Пуск."))
         self.cfg["install_choice"] = "installed" if mode == "first" else "portable"
@@ -1461,7 +1659,7 @@ class App:
                 pystray.Menu.SEPARATOR,
                 pystray.MenuItem(T("Выход"), on_ui(self.quit)),
             )
-            self.tray = pystray.Icon(APP_NAME, tray_image(), APP_TITLE, menu)
+            self.tray = pystray.Icon(APP_NAME, tray_image(), self.window_title(), menu)
             self.tray.run_detached()
         except Exception:
             self.tray = None

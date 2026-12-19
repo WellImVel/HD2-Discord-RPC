@@ -55,22 +55,22 @@ def _ps_quote(text: str) -> str:
     return "'" + text.replace("'", "''") + "'"
 
 
-def shortcut_script(target: str, lnk: str) -> str:
+def shortcut_script(target: str, lnk: str, icon: str = "") -> str:
     return (
         "$s = (New-Object -ComObject WScript.Shell).CreateShortcut(%s); "
         "$s.TargetPath = %s; $s.WorkingDirectory = %s; $s.IconLocation = %s; "
         "$s.Description = 'Helldivers 2 Discord Rich Presence'; $s.Save()"
-    ) % (_ps_quote(lnk), _ps_quote(target), _ps_quote(ntpath.dirname(target)), _ps_quote(target + ",0"))
+    ) % (_ps_quote(lnk), _ps_quote(target), _ps_quote(ntpath.dirname(target)), _ps_quote(icon or (target + ",0")))
 
 
-def create_shortcut(target: str, lnk: str = "") -> bool:
+def create_shortcut(target: str, lnk: str = "", icon: str = "") -> bool:
     """Ярлык в меню Пуск (через PowerShell, лишних пакетов не нужно)."""
     lnk = lnk or shortcut_path()
     try:
         os.makedirs(os.path.dirname(lnk), exist_ok=True)
         flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
         res = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
-                              shortcut_script(target, lnk)], capture_output=True, timeout=30,
+                              shortcut_script(target, lnk, icon)], capture_output=True, timeout=30,
                              creationflags=flags)
         return res.returncode == 0 and os.path.exists(lnk)
     except (OSError, subprocess.SubprocessError):

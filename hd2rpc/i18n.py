@@ -13,6 +13,17 @@ def T(text):
 
 
 EN_TEXT.update({
+    'Заголовок': 'Title',
+    'Подпись': 'Subtitle',
+    'Видно в шапке окна, в заголовке окна и в подсказке значка трея. Пусто = стандартное. Не влияет на то, что видят в Discord.': 'Shown in the window header, the window title and the tray icon tooltip. Empty = default. Does not change what people see in Discord.',
+    'Кастомизация…': 'Customization…',
+    'Кастомизация': 'Customization',
+    'Иконка программы': 'Program icon',
+    'Выбрать…': 'Choose…',
+    'Сбросить': 'Reset',
+    'Значок окна, трея и ярлыка в меню Пуск. Файл hd2_rpc.exe в Проводнике свою иконку не меняет: она вшита при сборке.': 'Icon of the window, tray and Start Menu shortcut. The hd2_rpc.exe file in Explorer keeps its own icon: it is baked in at build time.',
+    'Иконка программы обновлена': 'Program icon updated',
+    'Иконка программы сброшена': 'Program icon reset',
     'Discord не найден (не запущен, это браузерная версия, или он и программа запущены с разными правами)': 'Discord not found (not running, it is the browser version, or Discord and this program run with different rights)',
     'Discord не принял Application ID, проверьте число': 'Discord rejected the Application ID, check the number',
     'не удалось открыть канал связи с Discord': 'could not open a channel to Discord',
@@ -144,6 +155,7 @@ EN_TEXT.update({
     'Миссия': 'Mission',
     'Белая с золотом': 'White and gold',
     'Граффити': 'Graffiti',
+    'Малиновая ночь': 'Crimson night',
 })
 
 EN_TEXT.update({
