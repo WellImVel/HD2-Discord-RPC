@@ -20,7 +20,8 @@ from .config import DEFAULT_HEADER, UPDATE_SOURCE, APP_NAME, APP_TITLE, APP_VERS
 from .i18n import T, set_language
 from .worker import Worker, find_game
 from .presence import presence_args
-from .vrchat import default_log_dir, vrchat_args
+from . import vrcapi
+from .vrchat import default_log_dir, is_hidden, vrchat_args
 from .detect import PartyDetector, bring_game_to_front
 from .updates import can_self_update, download_exe, fetch_update_info, is_newer, schedule_replace
 
@@ -116,6 +117,7 @@ class App:
             self.vars[key].trace_add("write", lambda *_: self.apply_titles())
         self.bools["hd2_enabled"] = tk.BooleanVar(value=bool(self.cfg.get("hd2_enabled", True)))
         self.detected_vrc, self.detected_platform = None, ""
+        self.vrc_win = None
         self.app48 = self.app128 = self.app64 = None      # значок программы (свой или стандартный)
         self.header_icon = self.icon_prev = self.theme_box = self.custom_win = None
         self._load_app_icons()
@@ -131,6 +133,9 @@ class App:
         self.apply_theme(self.theme_key)
         self._place_window()
 
+        if vrcapi.client().cookies.get("auth"):          # сохранённый ключ мог устареть: проверяем в фоне
+            threading.Thread(target=lambda: (vrcapi.client().check(), self.events.put(("vrcauth", {"status": "checked"}))),
+                             daemon=True).start()
         self.worker = Worker(lambda: self.cfg, self.events.put)
         self.worker.start()
 
@@ -204,23 +209,116 @@ class App:
                 ("vrc_timer", T("Время в этом мире")), ("vrc_cover", T("Обложка VRChat из Steam")))
         for i, (key, text) in enumerate(rows):
             self._check_at(f, key, text, i // 2, i % 2)
-        self._entry(f, "vrc_large_image", T("Своя картинка: ключ или ссылка"), 4, width=30)
+        self._check_at(f, "vrc_world_image", T("Картинка мира (нужен вход)"), 4, 0)
+        lrow = ttk.Frame(f)
+        lrow.grid(row=4, column=1, sticky="w", **pad)
+        self.vrc_login_lbl = ttk.Label(lrow, text="", style="Sub.TLabel")
+        self.vrc_login_lbl.pack(side="left", padx=(0, 8))
+        self.vrc_login_btn = ttk.Button(lrow, text=T("Войти…"), command=self.vrc_login_dialog)
+        self.vrc_login_btn.pack(side="left")
+        self._entry(f, "vrc_large_image", T("Своя картинка: ключ или ссылка"), 5, width=30)
         row = ttk.Frame(f)
-        row.grid(row=5, column=0, columnspan=2, sticky="ew", **pad)
+        row.grid(row=6, column=0, columnspan=2, sticky="ew", **pad)
         row.columnconfigure(1, weight=1)
         ttk.Label(row, text=T("Папка логов VRChat")).grid(row=0, column=0, sticky="w")
         self.vars["vrc_log_dir"] = tk.StringVar(value=str(self.cfg.get("vrc_log_dir", "")))
         ttk.Entry(row, textvariable=self.vars["vrc_log_dir"]).grid(row=0, column=1, sticky="ew", padx=8)
         ttk.Button(row, text=T("Выбрать…"), command=self.choose_vrc_dir).grid(row=0, column=2)
         self.vrc_status = ttk.Label(f, text="", style="Sub.TLabel", wraplength=560, justify="left")
-        self.vrc_status.grid(row=6, column=0, columnspan=2, sticky="w", **pad)
+        self.vrc_status.grid(row=7, column=0, columnspan=2, sticky="w", **pad)
         ttk.Label(f, style="Hint.TLabel", justify="left", wraplength=560, text=T(
             "Читается лог VRChat, память игры и аккаунт не нужны. Название мира в приватных инстансах "
             "(Invite, Invite+, Group) скрыто, пока не включено. Кнопка видна только публичным инстансам. "
-            "Картинку мира и максимум игроков VRCX берёт из аккаунта VRChat, здесь их нет. "
-            "Папка по умолчанию: ") + default_log_dir()).grid(row=7, column=0, columnspan=2, sticky="w", **pad)
+            "Картинка мира и максимум игроков берутся из аккаунта VRChat, как в VRCX: это по желанию. "
+            "Папка по умолчанию: ") + default_log_dir()).grid(row=8, column=0, columnspan=2, sticky="w", **pad)
         self._refresh_vrc_status()
+        self._refresh_vrc_login()
         return f
+
+    def _refresh_vrc_login(self) -> None:
+        api = vrcapi.client()
+        if api.logged_in:
+            self.vrc_login_lbl.configure(text=T("Вход выполнен: %s") % api.user)
+            self.vrc_login_btn.configure(text=T("Выйти"), command=self.vrc_logout)
+        else:
+            self.vrc_login_lbl.configure(text=T("Вход в VRChat не выполнен"))
+            self.vrc_login_btn.configure(text=T("Войти…"), command=self.vrc_login_dialog)
+
+    def vrc_login_dialog(self) -> None:
+        win = tk.Toplevel(self.root)
+        win.title(T("Вход в VRChat"))
+        win.configure(bg=self.t["bg"])
+        win.resizable(False, False)
+        win.transient(self.root)
+        f = ttk.Frame(win, padding=14)
+        f.grid()
+        ttk.Label(f, justify="left", wraplength=380, style="Hint.TLabel", text=T(
+            "Нужно только ради картинки мира и максимума игроков. Используется неофициальный API VRChat, как у VRCX: "
+            "VRChat его не поддерживает, так что на свой риск. Пароль не сохраняется. Остаётся только ключ сессии "
+            "в %APPDATA%\\hd2_rpc\\vrc_session.json (никому его не отправляйте).")).grid(
+            row=0, column=0, columnspan=2, sticky="w", pady=(0, 10))
+        ttk.Label(f, text=T("Логин или e-mail")).grid(row=1, column=0, sticky="w", pady=3)
+        user = tk.StringVar()
+        ttk.Entry(f, textvariable=user, width=30).grid(row=1, column=1, pady=3, padx=(10, 0))
+        ttk.Label(f, text=T("Пароль")).grid(row=2, column=0, sticky="w", pady=3)
+        pw = tk.StringVar()
+        ttk.Entry(f, textvariable=pw, width=30, show="\u2022").grid(row=2, column=1, pady=3, padx=(10, 0))
+        btn = ttk.Button(f, text=T("Войти"), style="Accent.TButton")
+        btn.grid(row=3, column=1, sticky="e", pady=(10, 0))
+
+        def go() -> None:
+            u, p = user.get().strip(), pw.get()
+            if not u or not p:
+                return
+            pw.set("")
+            btn.configure(state="disabled")
+            self.vrc_win = win
+            threading.Thread(target=lambda: self.events.put(("vrcauth", vrcapi.client().login(u, p))),
+                             daemon=True).start()
+        btn.configure(command=go)
+        win.bind("<Return>", lambda _e: go())
+        win.bind("<Destroy>", lambda e: setattr(self, "vrc_win", None) if e.widget is win else None)
+        win.geometry("+%d+%d" % (self.root.winfo_rootx() + 120, self.root.winfo_rooty() + 120))
+
+    def _on_vrc_auth(self, res: dict) -> None:
+        win = getattr(self, "vrc_win", None)
+        status = res.get("status")
+        if status == "2fa":
+            code = simpledialog.askstring(APP_TITLE, T("Код двухфакторной защиты VRChat (из приложения-аутентификатора, "
+                                                       "из письма или резервный):"), parent=win or self.root)
+            if code:
+                threading.Thread(target=lambda: self.events.put(("vrcauth", vrcapi.client().verify(code))),
+                                 daemon=True).start()
+                return
+            status = "error"
+            res = {"status": "error", "message": "cancel"}
+        if status == "ok":
+            if win is not None:
+                try:
+                    win.destroy()
+                except tk.TclError:
+                    pass
+            self.log(T("Вход в VRChat выполнен: %s") % res.get("name", ""))
+        elif status == "error":
+            msg = res.get("message", "")
+            if win is not None:
+                try:
+                    for w in win.winfo_children()[0].winfo_children():
+                        if w.winfo_class() == "TButton":
+                            w.configure(state="normal")
+                except tk.TclError:
+                    pass
+            if msg != "cancel":
+                messagebox.showerror(APP_TITLE, {"bad_credentials": T("Неверный логин или пароль."),
+                                                 "bad_code": T("Неверный код.")}.get(
+                    msg, T("Не удалось войти: %s") % msg), parent=win or self.root)
+        self._refresh_vrc_login()
+        self.refresh_preview()
+
+    def vrc_logout(self) -> None:
+        threading.Thread(target=lambda: (vrcapi.client().logout(), self.events.put(("vrcauth", {"status": "out"}))),
+                         daemon=True).start()
+        self.log(T("Вы вышли из VRChat"))
 
     def choose_vrc_dir(self) -> None:
         path = filedialog.askdirectory(title=T("Папка логов VRChat"), initialdir=default_log_dir())
@@ -908,6 +1006,10 @@ class App:
             running = self.detected_other == "VRChat"
             snap = self.detected_vrc if running else self.VRC_SAMPLE
             sample = not running
+            if running and snap and cfg.get("vrc_world_image") and not is_hidden(cfg, snap):
+                info = vrcapi.client().cached(snap["world_id"])        # максимум игроков из аккаунта VRChat
+                if info:
+                    snap = dict(snap, capacity=info["capacity"], world_name=snap["world_name"] or info["name"])
             args = vrchat_args(cfg, snap, int(self.pv_start), self.detected_cover if running else "",
                                self.detected_platform if running else "Desktop")
             if args.get("start") and snap is not None and snap.get("since"):
@@ -1301,6 +1403,8 @@ class App:
                 elif ev[0] == "sent":
                     self.sent_start[{"game": "", "idle": "idle_", "other": "other_", "vrchat": "vrc_"}[ev[1]]] = ev[2]
                     self.refresh_preview()
+                elif ev[0] == "vrcauth":
+                    self._on_vrc_auth(ev[1])
                 elif ev[0] == "vrchat":
                     self.detected_vrc, self.detected_platform = ev[1], ev[2]
                     self._refresh_vrc_status()

@@ -13,6 +13,25 @@ def T(text):
 
 
 EN_TEXT.update({
+    'Войти': 'Log in',
+    'Войти…': 'Log in…',
+    'Выйти': 'Log out',
+    'Вход в VRChat': 'VRChat login',
+    'Вход в VRChat выполнен: %s': 'Logged in to VRChat: %s',
+    'Вход в VRChat не выполнен': 'Not logged in to VRChat',
+    'Вход выполнен: %s': 'Logged in: %s',
+    'Вы вышли из VRChat': 'Logged out of VRChat',
+    'Картинка мира (нужен вход)': 'World image (login needed)',
+    'Код двухфакторной защиты VRChat (из приложения-аутентификатора, из письма или резервный):': 'VRChat two-factor code (from the authenticator app, from the email, or a backup code):',
+    'Логин или e-mail': 'Username or e-mail',
+    'Пароль': 'Password',
+    'Не удалось войти: %s': 'Could not log in: %s',
+    'Неверный код.': 'Wrong code.',
+    'Неверный логин или пароль.': 'Wrong username or password.',
+    'Нужно только ради картинки мира и максимума игроков. Используется неофициальный API VRChat, как у VRCX: VRChat его не поддерживает, так что на свой риск. Пароль не сохраняется. Остаётся только ключ сессии в %APPDATA%\\hd2_rpc\\vrc_session.json (никому его не отправляйте).': 'Only needed for the world image and the player limit. This uses the unofficial VRChat API, like VRCX: VRChat does not support it, so use it at your own risk. The password is not saved. Only a session key stays in %APPDATA%\\hd2_rpc\\vrc_session.json (do not send it to anyone).',
+    'Читается лог VRChat, память игры и аккаунт не нужны. Название мира в приватных инстансах (Invite, Invite+, Group) скрыто, пока не включено. Кнопка видна только публичным инстансам. Картинка мира и максимум игроков берутся из аккаунта VRChat, как в VRCX: это по желанию. Папка по умолчанию: ': 'The VRChat log is read: no game memory and no account needed. The world name in private instances (Invite, Invite+, Group) is hidden unless enabled. The button is shown for public instances only. The world image and player limit come from your VRChat account, like in VRCX: this is optional. Default folder: ',
+    'игроков: %d из %d': 'players: %d of %d',
+
     'Без игры': 'No game',
     'Экран': 'Screen',
     'Программа': 'Program',
@@ -29,7 +48,6 @@ EN_TEXT.update({
     'Обложка VRChat из Steam': 'VRChat cover from Steam',
     'Своя картинка: ключ или ссылка': 'Own image: key or link',
     'Папка логов VRChat': 'VRChat log folder',
-    'Читается лог VRChat, память игры и аккаунт не нужны. Название мира в приватных инстансах (Invite, Invite+, Group) скрыто, пока не включено. Кнопка видна только публичным инстансам. Картинку мира и максимум игроков VRCX берёт из аккаунта VRChat, здесь их нет. Папка по умолчанию: ': 'The VRChat log is read: no game memory and no account needed. The world name in private instances (Invite, Invite+, Group) is hidden unless enabled. The button is shown for public instances only. VRCX takes the world image and player limit from the VRChat account, they are not available here. Default folder: ',
     'Сейчас: VRChat не запущена': 'Now: VRChat is not running',
     'Сейчас: VRChat запущена, мир не определён (меню или загрузка)': 'Now: VRChat is running, world unknown (menu or loading)',
     'Сейчас: %s · %s #%s · игроков: %d': 'Now: %s · %s #%s · players: %d',

@@ -190,10 +190,16 @@ def join_url(snap: dict) -> str:
     return "https://vrchat.com/home/launch?worldId=%s&instanceId=%s" % (snap["world_id"], snap["instance_id"])
 
 
+def is_hidden(cfg: dict, snap) -> bool:
+    """Скрывать ли название мира (приватный инстанс и не включено «показывать детали»)."""
+    return bool(snap and snap["type"] in HIDDEN_TYPES and not cfg.get("vrc_private_details"))
+
+
 def vrchat_args(cfg: dict, snap, start: int, cover: str = "", platform: str = "") -> dict:
-    """Поля статуса для Discord по настройкам vrc_* и текущему миру."""
+    """Поля статуса для Discord по настройкам vrc_* и текущему миру.
+    snap может содержать capacity (максимум игроков), если он известен из аккаунта VRChat."""
     name = "VRChat"
-    hide = bool(snap and snap["type"] in HIDDEN_TYPES and not cfg.get("vrc_private_details"))
+    hide = is_hidden(cfg, snap)
     world = ""
     if snap and snap["world_name"] and not hide:
         world = snap["world_name"]
@@ -209,7 +215,8 @@ def vrchat_args(cfg: dict, snap, start: int, cover: str = "", platform: str = ""
     args["name"] = name
     if snap and cfg.get("vrc_instance"):
         parts = [snap["type"] if hide else "%s #%s (%s)" % (snap["type"], snap["number"], snap["region"]),
-                 T("игроков: %d") % snap["players"]]
+                 (T("игроков: %d из %d") % (snap["players"], snap["capacity"]) if snap.get("capacity")
+                  else T("игроков: %d") % snap["players"])]
         if cfg.get("vrc_platform") and platform:
             parts.append(platform)
         args["state"] = " · ".join(parts)

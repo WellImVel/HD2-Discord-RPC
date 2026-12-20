@@ -5,7 +5,7 @@ import os
 import sys
 from .i18n import T, set_language
 
-APP_VERSION = "2.2.0"
+APP_VERSION = "2.3.0"
 UPDATE_SOURCE = "WellImVel/HD2-Discord-RPC"      # GitHub-репозиторий, откуда берутся обновления
 APP_NAME = "hd2_rpc"
 APP_TITLE = "Helldivers 2 - Discord Rich Presence"
@@ -105,6 +105,7 @@ DEFAULTS = {
     "vrc_join_button": True,        # кнопка «Присоединиться» (только для публичных)
     "vrc_timer": True,              # время в этом мире
     "vrc_cover": True,              # обложка VRChat из Steam вместо картинки мира
+    "vrc_world_image": True,        # картинка и максимум игроков мира (работает только после входа в VRChat)
     "vrc_large_image": "",          # свой ключ или ссылка картинки
     "vrc_log_dir": "",              # папка логов, если не стандартная
     "install_choice": "",           # "" = ещё не спрашивали, "installed" / "portable"

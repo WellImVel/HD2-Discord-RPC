@@ -12,7 +12,8 @@ from .games import find_other_game, load_known, parse_ignore, parse_manual
 from .i18n import T
 from .ipc import install_pipe_fallback, pipe_numbers
 from .presence import presence_args
-from .vrchat import VRChatTracker, detect_platform, find_vrchat, vrchat_args
+from . import vrcapi
+from .vrchat import VRChatTracker, detect_platform, find_vrchat, is_hidden, vrchat_args
 
 def connect_discord(cid):
     """Подключается к Discord: сначала обычным способом, потом перебором найденных каналов discord-ipc-N
@@ -113,6 +114,8 @@ class Worker(threading.Thread):
         vrc_platform = ""
         vrc_snap = None
         last_vrc_emit = object()
+        last_cover_key = None
+        vrc_view = None
 
         def disconnect():
             nonlocal rpc, rpc_cid, last_sig
@@ -282,8 +285,24 @@ class Worker(threading.Thread):
                             except (psutil.Error, OSError):
                                 exe_path = ""
                             self._start_cover("VRChat", exe_path, cover)
-                    ctx = {"cover": cover["url"] if cover["name"] == "VRChat" else ""}
+                    steam = cover["url"] if cover["name"] == "VRChat" else ""
+                    info = None
+                    api = vrcapi.client()
+                    if vrc_snap and cfg.get("vrc_world_image") and api.logged_in and not is_hidden(cfg, vrc_snap):
+                        info = api.cached(vrc_snap["world_id"])
+                        if info is None:
+                            api.fetch_world_async(vrc_snap["world_id"])      # один запрос на мир, дальше из памяти
+                    vrc_view = vrc_snap
+                    if info:
+                        vrc_view = dict(vrc_snap, capacity=info["capacity"],
+                                        world_name=vrc_snap["world_name"] or info["name"])
+                    img = (info or {}).get("thumb") or steam
+                    ctx = {"cover": img}
+                    if (img, steam) != last_cover_key:
+                        last_cover_key = (img, steam)
+                        self.emit(("cover", "VRChat", img))          # для предпросмотра
                 else:
+                    last_cover_key = None
                     tracker, vrc_snap = None, None
                 if (vrc_snap, vrc_platform) != last_vrc_emit:
                     last_vrc_emit = (vrc_snap, vrc_platform)
@@ -329,7 +348,7 @@ class Worker(threading.Thread):
 
                 if rpc is not None:
                     if mode == "vrchat":
-                        args = vrchat_args(cfg, vrc_snap, start, ctx["cover"], vrc_platform)
+                        args = vrchat_args(cfg, vrc_view, start, ctx["cover"], vrc_platform)
                     else:
                         args = presence_args(cfg_eff, {"game": "", "idle": "idle_", "other": "other_"}[mode], start, ctx)
                     sig = json.dumps([mode, {k: v for k, v in args.items() if k != "start"},
