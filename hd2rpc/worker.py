@@ -12,6 +12,7 @@ from .games import find_other_game, load_known, parse_ignore, parse_manual
 from .i18n import T
 from .ipc import install_pipe_fallback, pipe_numbers
 from .presence import presence_args
+from .vrchat import VRChatTracker, detect_platform, find_vrchat, vrchat_args
 
 def connect_discord(cid):
     """Подключается к Discord: сначала обычным способом, потом перебором найденных каналов discord-ipc-N
@@ -105,6 +106,13 @@ class Worker(threading.Thread):
         last_other = None
         last_other_emit = object()
         cover = {"name": None, "url": ""}
+        tracker = None
+        tracker_dir = None
+        vrc_proc = None
+        vrc_next = 0.0
+        vrc_platform = ""
+        vrc_snap = None
+        last_vrc_emit = object()
 
         def disconnect():
             nonlocal rpc, rpc_cid, last_sig
@@ -122,7 +130,7 @@ class Worker(threading.Thread):
             while not self.stop_event.is_set():
                 cfg = self.get_cfg()
                 cid = (cfg.get("client_id") or "").strip()
-                proc = find_game()
+                proc = find_game() if cfg.get("hd2_enabled", True) else None
                 now = time.time()
                 idle_ok = bool(cfg.get("idle_enabled"))
 
@@ -163,6 +171,26 @@ class Worker(threading.Thread):
                                 other_name = None
                     else:
                         other_hit = None
+                    # VRChat важнее общего режима «другая игра»: у него свой статус (мир, игроки)
+                    if cfg.get("vrc_enabled"):
+                        if now >= vrc_next:
+                            vrc_next = now + OTHER_SCAN_EVERY
+                            vrc_proc = find_vrchat()
+                            vrc_platform = detect_platform(vrc_proc) if vrc_proc is not None else ""
+                        try:
+                            if vrc_proc is not None and not vrc_proc.is_running():
+                                vrc_proc = None
+                        except psutil.Error:
+                            vrc_proc = None
+                        if vrc_proc is not None:
+                            try:
+                                start = int(vrc_proc.create_time())
+                                mode = "vrchat"
+                                other_name = "VRChat"
+                            except psutil.Error:
+                                vrc_proc = None
+                    else:
+                        vrc_proc = None
                 else:
                     absent = 0
                     seen_game = True
@@ -239,6 +267,27 @@ class Worker(threading.Thread):
                         if n:
                             cfg_eff = dict(cfg, party_current=n, party_max=max(int(cfg.get("party_max", 4)), n))
                 ctx = None
+                if mode == "vrchat":
+                    wanted = (cfg.get("vrc_log_dir") or "").strip() or None
+                    if tracker is None or wanted != tracker_dir:
+                        tracker, tracker_dir = VRChatTracker(wanted), wanted
+                    tracker.poll()
+                    vrc_snap = tracker.snapshot()
+                    if other_name != last_other:
+                        self.log(T("VRChat найден"))
+                        cover["name"], cover["url"] = None, ""
+                        if cfg.get("vrc_cover") and not (cfg.get("vrc_large_image") or "").strip():
+                            try:
+                                exe_path = vrc_proc.exe()
+                            except (psutil.Error, OSError):
+                                exe_path = ""
+                            self._start_cover("VRChat", exe_path, cover)
+                    ctx = {"cover": cover["url"] if cover["name"] == "VRChat" else ""}
+                else:
+                    tracker, vrc_snap = None, None
+                if (vrc_snap, vrc_platform) != last_vrc_emit:
+                    last_vrc_emit = (vrc_snap, vrc_platform)
+                    self.emit(("vrchat", vrc_snap, vrc_platform))                 # для вкладки VRChat и предпросмотра
                 if mode == "other":
                     if other_name != last_other:
                         self.log(T("Другая игра: %s") % other_name)
@@ -251,7 +300,7 @@ class Worker(threading.Thread):
                             self._start_cover(other_name, exe_path, cover)
                     ctx = {"game": other_name,
                            "cover": cover["url"] if cover["name"] == other_name else ""}
-                cur_other = other_name if mode == "other" else None
+                cur_other = other_name if mode in ("other", "vrchat") else None
                 if cur_other != last_other_emit:
                     last_other_emit = cur_other
                     self.emit(("other", cur_other))             # для предпросмотра в окне
@@ -279,7 +328,10 @@ class Worker(threading.Thread):
                         pass
 
                 if rpc is not None:
-                    args = presence_args(cfg_eff, {"game": "", "idle": "idle_", "other": "other_"}[mode], start, ctx)
+                    if mode == "vrchat":
+                        args = vrchat_args(cfg, vrc_snap, start, ctx["cover"], vrc_platform)
+                    else:
+                        args = presence_args(cfg_eff, {"game": "", "idle": "idle_", "other": "other_"}[mode], start, ctx)
                     sig = json.dumps([mode, {k: v for k, v in args.items() if k != "start"},
                                       "start" in args], sort_keys=True)
                     if (sig != last_sig and now - last_update >= MIN_UPDATE_GAP) \
@@ -293,8 +345,8 @@ class Worker(threading.Thread):
                                 self.log(T("Старая версия pypresence: название игры не меняется. "
                                          "Обновите: pip install -U pypresence"))
                             last_sig, last_update = sig, now
-                            self.emit(("sent", mode, start))        # какое время реально ушло в Discord
-                            self.log(T("Статус обновлён (%s)") % (T("в игре") if mode == "game" else T("другая игра") if mode == "other" else T("ожидание")))
+                            self.emit(("sent", mode, args.get("start", start)))        # какое время реально ушло в Discord
+                            self.log(T("Статус обновлён (%s)") % (T("в игре") if mode == "game" else T("другая игра") if mode == "other" else "VRChat" if mode == "vrchat" else T("ожидание")))
                         except Exception as e:
                             self.log(T("Ошибка обновления статуса: %s") % e)
                             disconnect()

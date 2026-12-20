@@ -20,6 +20,7 @@ from .config import DEFAULT_HEADER, UPDATE_SOURCE, APP_NAME, APP_TITLE, APP_VERS
 from .i18n import T, set_language
 from .worker import Worker, find_game
 from .presence import presence_args
+from .vrchat import default_log_dir, vrchat_args
 from .detect import PartyDetector, bring_game_to_front
 from .updates import can_self_update, download_exe, fetch_update_info, is_newer, schedule_replace
 
@@ -68,7 +69,7 @@ THEME_BY_NAME = {t["name"]: key for key, t in THEMES.items()}
 
 
 CHAR_STORE = (1400, 1400)   # во сколько пикселей храним выбранную картинку персонажа
-CHAR_MAX_W = 460            # самая широкая картинка в окне (дальше окно слишком широкое)
+CHAR_MAX_W = 520            # самая широкая картинка в окне (дальше окно слишком широкое)
 
 
 def tray_image():
@@ -113,6 +114,8 @@ class App:
         for key in ("app_title", "app_subtitle"):
             self.vars[key] = tk.StringVar(value=self.cfg.get(key, ""))
             self.vars[key].trace_add("write", lambda *_: self.apply_titles())
+        self.bools["hd2_enabled"] = tk.BooleanVar(value=bool(self.cfg.get("hd2_enabled", True)))
+        self.detected_vrc, self.detected_platform = None, ""
         self.app48 = self.app128 = self.app64 = None      # значок программы (свой или стандартный)
         self.header_icon = self.icon_prev = self.theme_box = self.custom_win = None
         self._load_app_icons()
@@ -189,6 +192,69 @@ class App:
             row=row, column=col, columnspan=span, sticky="w", padx=6, pady=2)
         self.bools[key] = var
 
+    def _vrchat_tab(self, parent):
+        """VRChat: мир, тип инстанса и игроки в Discord (по логу игры, как в VRCX)."""
+        pad = {"padx": 6, "pady": 2}
+        f = ttk.Frame(parent, padding=(6, 4))
+        f.columnconfigure(1, weight=1)
+        rows = (("vrc_enabled", T("Включить")), ("vrc_name_status", T("Мир в «Играет в…»")),
+                ("vrc_instance", T("Тип инстанса и игроки")), ("vrc_platform", T("Платформа (VR / Desktop)")),
+                ("vrc_private_details", T("Мир в приватных инстансах")),
+                ("vrc_join_button", T("Кнопка «Присоединиться»")),
+                ("vrc_timer", T("Время в этом мире")), ("vrc_cover", T("Обложка VRChat из Steam")))
+        for i, (key, text) in enumerate(rows):
+            self._check_at(f, key, text, i // 2, i % 2)
+        self._entry(f, "vrc_large_image", T("Своя картинка: ключ или ссылка"), 4, width=30)
+        row = ttk.Frame(f)
+        row.grid(row=5, column=0, columnspan=2, sticky="ew", **pad)
+        row.columnconfigure(1, weight=1)
+        ttk.Label(row, text=T("Папка логов VRChat")).grid(row=0, column=0, sticky="w")
+        self.vars["vrc_log_dir"] = tk.StringVar(value=str(self.cfg.get("vrc_log_dir", "")))
+        ttk.Entry(row, textvariable=self.vars["vrc_log_dir"]).grid(row=0, column=1, sticky="ew", padx=8)
+        ttk.Button(row, text=T("Выбрать…"), command=self.choose_vrc_dir).grid(row=0, column=2)
+        self.vrc_status = ttk.Label(f, text="", style="Sub.TLabel", wraplength=560, justify="left")
+        self.vrc_status.grid(row=6, column=0, columnspan=2, sticky="w", **pad)
+        ttk.Label(f, style="Hint.TLabel", justify="left", wraplength=560, text=T(
+            "Читается лог VRChat, память игры и аккаунт не нужны. Название мира в приватных инстансах "
+            "(Invite, Invite+, Group) скрыто, пока не включено. Кнопка видна только публичным инстансам. "
+            "Картинку мира и максимум игроков VRCX берёт из аккаунта VRChat, здесь их нет. "
+            "Папка по умолчанию: ") + default_log_dir()).grid(row=7, column=0, columnspan=2, sticky="w", **pad)
+        self._refresh_vrc_status()
+        return f
+
+    def choose_vrc_dir(self) -> None:
+        path = filedialog.askdirectory(title=T("Папка логов VRChat"), initialdir=default_log_dir())
+        if path:
+            self.vars["vrc_log_dir"].set(path)
+
+    def _refresh_vrc_status(self) -> None:
+        if not hasattr(self, "vrc_status"):
+            return
+        if self.detected_other != "VRChat":
+            text = T("Сейчас: VRChat не запущена")
+        elif self.detected_vrc is None:
+            text = T("Сейчас: VRChat запущена, мир не определён (меню или загрузка)")
+        else:
+            v = self.detected_vrc
+            text = T("Сейчас: %s · %s #%s · игроков: %d") % (v["world_name"] or "?", v["type"], v["number"], v["players"])
+        self.vrc_status.configure(text=text)
+
+    def apply_hd2_tabs(self) -> None:
+        """Вкладки «Helldivers 2» и «Экран» можно скрыть вместе с режимом игры."""
+        on = self.bools["hd2_enabled"].get()
+        for w in (self.tab_hd2, self.tab_screen):
+            try:
+                self.nb.tab(w, state="normal" if on else "hidden")
+            except tk.TclError:
+                pass
+        if not on:
+            try:
+                if self.nb.select() in (str(self.tab_hd2), str(self.tab_screen)):
+                    self.nb.select(self.tab_idle)
+            except tk.TclError:
+                pass
+        self.refresh_preview()
+
     def _profile_tab(self, parent, prefix):
         """Вкладка профиля: prefix "" - в игре, "idle_" - без игры."""
         pad = {"padx": 6, "pady": 2}
@@ -241,7 +307,7 @@ class App:
 
         # шапка
         self.header = ttk.Frame(root, padding=(14, 8))
-        self.header.grid(row=0, column=0, columnspan=2, sticky="ew")
+        self.header.grid(row=0, column=0, columnspan=3, sticky="ew")
         if self.app48 is not None:
             self.header_icon = tk.Label(self.header, image=self.app48, bd=0)
             self.header_icon.grid(row=0, column=0, rowspan=2, padx=(0, 12))
@@ -255,20 +321,21 @@ class App:
 
         # цветная полоса под шапкой
         self.stripe = tk.Frame(root, height=4, bd=0)
-        self.stripe.grid(row=1, column=0, columnspan=2, sticky="ew")
+        self.stripe.grid(row=1, column=0, columnspan=3, sticky="ew")
         self.stripe_a = tk.Frame(self.stripe, height=4, bd=0)
         self.stripe_b = tk.Frame(self.stripe, height=4, bd=0)
         self.stripe_a.place(relx=0, rely=0, relwidth=0.5, relheight=1)
         self.stripe_b.place(relx=0.5, rely=0, relwidth=0.5, relheight=1)
 
-        # правая колонка: картинка персонажа (необязательная) и предпросмотр
+        # слева картинка персонажа (необязательная), в середине настройки, справа предпросмотр
+        self.left = ttk.Frame(root)
+        self.left.grid(row=2, column=0, sticky="n")
+        self.char_lbl = tk.Label(self.left, bd=0)
+        main = self.main = ttk.Frame(root, padding=(10, 6))
+        main.grid(row=2, column=1, sticky="nsew")
         self.side = ttk.Frame(root, padding=(0, 10, 14, 10))
-        self.side.grid(row=2, column=1, sticky="n")
-        self.char_lbl = tk.Label(self.side, bd=0)
+        self.side.grid(row=2, column=2, sticky="n")
         self._build_preview(self.side)
-
-        main = ttk.Frame(root, padding=(10, 6))
-        main.grid(row=2, column=0, sticky="nsew")
 
         # состояние одной строкой
         top = ttk.Frame(main)
@@ -296,11 +363,21 @@ class App:
 
         nb = self.nb = ttk.Notebook(main)
         nb.grid(row=2, column=0, sticky="ew", **pad)
-        nb.add(self._profile_tab(nb, ""), text=T("  В игре  "))
-        nb.add(self._profile_tab(nb, "idle_"), text=T("  Без игры  "))
-        nb.add(self._other_tab(nb), text=T("  Другие игры  "))
-        nb.add(self._screen_tab(nb), text=T("  Экран  "))
-        nb.add(self._program_tab(nb), text=T("  Программа  "))
+        self.tab_hd2 = self._profile_tab(nb, "")
+        self.tab_idle = self._profile_tab(nb, "idle_")
+        self.tab_vrc = self._vrchat_tab(nb)
+        self.tab_other = self._other_tab(nb)
+        self.tab_screen = self._screen_tab(nb)
+        nb.add(self.tab_hd2, text=T("Helldivers 2"))
+        nb.add(self.tab_idle, text=T("Без игры"))
+        nb.add(self.tab_vrc, text=T("VRChat"))
+        nb.add(self.tab_other, text=T("Другие игры"))
+        nb.add(self.tab_screen, text=T("Экран"))
+        nb.add(self._program_tab(nb), text=T("Программа"))
+        self.tab_prefix = {str(self.tab_hd2): "", str(self.tab_idle): "idle_",
+                           str(self.tab_vrc): "vrc_", str(self.tab_other): "other_"}
+        self.bools["hd2_enabled"].trace_add("write", lambda *_: self.apply_hd2_tabs())
+        self.apply_hd2_tabs()
 
         btns = ttk.Frame(main)
         btns.grid(row=3, column=0, sticky="ew", **pad)
@@ -804,12 +881,12 @@ class App:
         t = self.t
         nb = getattr(self, "nb", None)
         if nb is not None:
-            try:
-                tab = nb.index(nb.select())
-                if tab in (0, 1, 2):            # на остальных вкладках оставляем прошлый профиль
-                    self.pv_prefix = ("", "idle_", "other_")[tab]
+            try:                                # на остальных вкладках оставляем прошлый профиль
+                self.pv_prefix = self.tab_prefix.get(nb.select(), self.pv_prefix)
             except tk.TclError:
                 pass
+        if self.pv_prefix == "" and not self.bools["hd2_enabled"].get():
+            self.pv_prefix = "idle_"
         prefix = self.pv_prefix
         cfg = self.current_cfg()
         ctx = None
@@ -827,7 +904,16 @@ class App:
                    "game": self.detected_other
                    or (parse_manual(cfg.get("other_games", "")) or {"": "Elden Ring"}).popitem()[1]}
         self.pv_start = self.sent_start.get(prefix) or self.pv_t0   # то же время, что ушло в Discord
-        args = presence_args(cfg, prefix, int(self.pv_start), ctx)  # ровно то, что уйдёт в Discord
+        if prefix == "vrc_":
+            running = self.detected_other == "VRChat"
+            snap = self.detected_vrc if running else self.VRC_SAMPLE
+            sample = not running
+            args = vrchat_args(cfg, snap, int(self.pv_start), self.detected_cover if running else "",
+                               self.detected_platform if running else "Desktop")
+            if args.get("start") and snap is not None and snap.get("since"):
+                self.pv_start = args["start"]
+        else:
+            args = presence_args(cfg, prefix, int(self.pv_start), ctx)  # ровно то, что уйдёт в Discord
         self.pv_head.configure(text=T("Играет в"))
         name_text = args.get("name") or T("(имя вашего приложения)")
 
@@ -854,7 +940,7 @@ class App:
         large = args.get("large_image") or ""
         photo = None
         if large.startswith("http"):
-            photo = self.cover_photo if prefix == "other_" else None
+            photo = self.cover_photo if prefix in ("other_", "vrc_") else None
         elif large:
             photo = self._asset_photo(cid, large, 72, False)
         if photo is not None:
@@ -899,9 +985,11 @@ class App:
         notes = []
         if prefix == "idle_" and not cfg.get("idle_enabled"):
             notes.append(T("Профиль выключен: без игры статуса не будет."))
-        if sample:
+        if sample and prefix == "vrc_":
+            notes.append(T("Пример: когда запустите VRChat, здесь будет ваш настоящий мир."))
+        elif sample:
             notes.append(T("Здесь показан пример «в миссии, 3 миссии»: в игре всё определится по экрану."))
-        for i in (1, 2):
+        for i in (1, 2) if prefix != "vrc_" else ():
             label, url = cfg.get("%sb%d_label" % (prefix, i)), cfg.get("%sb%d_url" % (prefix, i))
             if bool(label) != bool(url):
                 notes.append(T("Кнопка %d не покажется: нужны и текст, и ссылка.") % i)
@@ -915,6 +1003,10 @@ class App:
         if notes:
             self.pv_warn.configure(text="\n".join(notes))
             self.pv_warn.pack(fill="x", padx=12, pady=(6, 0), before=self.pv_hint)
+
+    VRC_SAMPLE = {"world_id": "wrld_sample", "instance_id": "12345~region(eu)", "world_name": "The Black Cat",
+                  "type": "Public", "number": "12345", "region": "EU", "public": True, "players": 12,
+                  "since": None}
 
     DISCORD = {"card": "#1e1f22", "line": "#2e2f34", "text": "#f2f3f5", "sub": "#b5bac1",
                "green": "#23a559", "button": "#4e5058", "art": "#2b2d31"}
@@ -997,7 +1089,15 @@ class App:
                       text=T("Значок окна, трея и ярлыка в меню Пуск. "
                              "Файл hd2_rpc.exe в Проводнике свою иконку не меняет: она вшита при сборке.")).grid(
                 row=2, column=0, columnspan=2, sticky="w", pady=(8, 0))
-        ttk.Button(f, text=T("Закрыть"), command=win.destroy).grid(row=4, column=0, columnspan=2, sticky="e", **pad)
+        mb = ttk.LabelFrame(f, text=T("Режимы"), padding=(10, 8))
+        mb.grid(row=4, column=0, columnspan=2, sticky="ew", padx=8, pady=(6, 4))
+        ttk.Checkbutton(mb, text=T("Вкладка и режим Helldivers 2"), variable=self.bools["hd2_enabled"]).grid(
+            row=0, column=0, sticky="w")
+        ttk.Label(mb, style="Hint.TLabel", justify="left", wraplength=340,
+                  text=T("Выключено: вкладки «Helldivers 2» и «Экран» скрыты, игру программа не отслеживает. "
+                         "Остальное (VRChat, другие игры, «Без игры») работает как раньше. "
+                         "Не забудьте «Сохранить».")).grid(row=1, column=0, sticky="w", pady=(6, 0))
+        ttk.Button(f, text=T("Закрыть"), command=win.destroy).grid(row=5, column=0, columnspan=2, sticky="e", **pad)
 
         def closed(event) -> None:
             if event.widget is win:
@@ -1090,13 +1190,12 @@ class App:
 
     # ----- картинка персонажа -----
     def _char_limits(self):
-        """Сколько места можно отдать картинке персонажа: окно растёт вместе с ней, но не выше экрана."""
+        """Сколько места можно отдать картинке персонажа: окно растёт вместе с ней, но не выходит за экран."""
         self.root.update_idletasks()
         sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
-        used = (self.header.winfo_reqheight() + 4 + self.pv_frame.winfo_reqheight()
-                + 20 + 10 + 40)            # шапка, полоса, предпросмотр, отступы, запас
-        max_h = max(sh - 90 - used, 140)
-        max_w = max(min(CHAR_MAX_W, sw - 760), 200)
+        rest_w = self.main.winfo_reqwidth() + self.side.winfo_reqwidth() + 24     # окно без картинки + рамки
+        max_w = max(min(CHAR_MAX_W, sw - rest_w - 40), 160)
+        max_h = max(sh - 90 - self.header.winfo_reqheight() - 4 - 30, 200)
         return max_w, max_h
 
     def load_character(self) -> None:
@@ -1112,10 +1211,12 @@ class App:
             else:
                 self.char_img = tk.PhotoImage(file=character_path())
             self.char_lbl.configure(image=self.char_img)
-            self.char_lbl.pack(before=self.pv_frame, pady=(0, 10))
+            self.char_lbl.pack(padx=(14, 0), pady=10)
+            self.left.grid()
         except (tk.TclError, OSError):
             self.char_img = None
             self.char_lbl.pack_forget()
+            self.left.grid_remove()        # пустая колонка не должна занимать место
 
     def _refit_window(self) -> None:
         """Окно подстраивается под размер картинки."""
@@ -1198,7 +1299,11 @@ class App:
                     self.detected_other = ev[1]
                     self.refresh_preview()
                 elif ev[0] == "sent":
-                    self.sent_start[{"game": "", "idle": "idle_", "other": "other_"}[ev[1]]] = ev[2]
+                    self.sent_start[{"game": "", "idle": "idle_", "other": "other_", "vrchat": "vrc_"}[ev[1]]] = ev[2]
+                    self.refresh_preview()
+                elif ev[0] == "vrchat":
+                    self.detected_vrc, self.detected_platform = ev[1], ev[2]
+                    self._refresh_vrc_status()
                     self.refresh_preview()
                 elif ev[0] == "assetimg":
                     self.asset_pending.discard((ev[1], ev[2]))

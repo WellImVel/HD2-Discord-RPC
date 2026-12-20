@@ -5,7 +5,7 @@ import os
 import sys
 from .i18n import T, set_language
 
-APP_VERSION = "2.1.3"
+APP_VERSION = "2.2.0"
 UPDATE_SOURCE = "WellImVel/HD2-Discord-RPC"      # GitHub-репозиторий, откуда берутся обновления
 APP_NAME = "hd2_rpc"
 APP_TITLE = "Helldivers 2 - Discord Rich Presence"
@@ -96,6 +96,17 @@ DEFAULTS = {
     "update_url": "",               # необязательно: свой источник вместо UPDATE_SOURCE (owner/repo или ссылка)
     "app_title": "",                # своё название в шапке окна ("" = Helldivers 2)
     "app_subtitle": "",             # своя подпись под ним ("" = Discord Rich Presence)
+    "hd2_enabled": True,            # вкладка и режим Helldivers 2 (выключено: вкладка скрыта, игра не отслеживается)
+    "vrc_enabled": True,            # VRChat: мир, тип инстанса и игроки в Discord (по логу игры)
+    "vrc_name_status": True,        # «Играет в <название мира>»
+    "vrc_instance": True,           # тип инстанса и число игроков
+    "vrc_platform": True,           # VR / Desktop
+    "vrc_private_details": False,   # показывать название мира в приватных инстансах
+    "vrc_join_button": True,        # кнопка «Присоединиться» (только для публичных)
+    "vrc_timer": True,              # время в этом мире
+    "vrc_cover": True,              # обложка VRChat из Steam вместо картинки мира
+    "vrc_large_image": "",          # свой ключ или ссылка картинки
+    "vrc_log_dir": "",              # папка логов, если не стандартная
     "install_choice": "",           # "" = ещё не спрашивали, "installed" / "portable"
     "start_menu": False,            # есть ярлык в меню Пуск
     "update_auto": False,           # скачивать и ставить новую версию без вопросов
@@ -109,6 +120,7 @@ DEFAULTS = {
 # что входит в профиль: всё про вид статуса, но не программа, не ID и не тема
 NOT_IN_PROFILE = {"other_enabled", "other_known", "other_auto", "other_cover", "other_games", "other_ignore", "other_details", "other_state", "other_large_image", "other_large_text", "other_show_timer", "client_id", "autostart", "start_minimized", "exit_with_game", "theme", "ui_lang", "update_url", "update_check", "update_auto", "install_choice", "start_menu", "app_title", "app_subtitle",
                   "party_interval", "profiles", "active_profile"}
+NOT_IN_PROFILE |= {k for k in DEFAULTS if k.startswith("vrc_")} | {"hd2_enabled"}
 PROFILE_KEYS = [k for k in DEFAULTS if k not in NOT_IN_PROFILE]
 DEFAULT_PROFILE = "Основной"
 QUIET_PROFILE = "Тихий"
