@@ -198,7 +198,7 @@ class App:
         self.bools[key] = var
 
     def _vrchat_tab(self, parent):
-        """VRChat: мир, тип инстанса и игроки в Discord (по логу игры, как в VRCX)."""
+        """VRChat: мир, тип инстанса и игроки в Discord (по логу игры)."""
         pad = {"padx": 6, "pady": 2}
         f = ttk.Frame(parent, padding=(6, 4))
         f.columnconfigure(1, weight=1)
@@ -226,11 +226,6 @@ class App:
         ttk.Button(row, text=T("Выбрать…"), command=self.choose_vrc_dir).grid(row=0, column=2)
         self.vrc_status = ttk.Label(f, text="", style="Sub.TLabel", wraplength=560, justify="left")
         self.vrc_status.grid(row=7, column=0, columnspan=2, sticky="w", **pad)
-        ttk.Label(f, style="Hint.TLabel", justify="left", wraplength=560, text=T(
-            "Читается лог VRChat, память игры и аккаунт не нужны. Название мира в приватных инстансах "
-            "(Invite, Invite+, Group) скрыто, пока не включено. Кнопка видна только публичным инстансам. "
-            "Картинка мира и максимум игроков берутся из аккаунта VRChat, как в VRCX: это по желанию. "
-            "Папка по умолчанию: ") + default_log_dir()).grid(row=8, column=0, columnspan=2, sticky="w", **pad)
         self._refresh_vrc_status()
         self._refresh_vrc_login()
         return f
@@ -253,7 +248,7 @@ class App:
         f = ttk.Frame(win, padding=14)
         f.grid()
         ttk.Label(f, justify="left", wraplength=380, style="Hint.TLabel", text=T(
-            "Нужно только ради картинки мира и максимума игроков. Используется неофициальный API VRChat, как у VRCX: "
+            "Нужно только ради картинки мира и максимума игроков. Используется неофициальный API VRChat: "
             "VRChat его не поддерживает, так что на свой риск. Пароль не сохраняется. Остаётся только ключ сессии "
             "в %APPDATA%\\hd2_rpc\\vrc_session.json (никому его не отправляйте).")).grid(
             row=0, column=0, columnspan=2, sticky="w", pady=(0, 10))

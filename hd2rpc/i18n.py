@@ -28,9 +28,7 @@ EN_TEXT.update({
     'Не удалось войти: %s': 'Could not log in: %s',
     'Неверный код.': 'Wrong code.',
     'Неверный логин или пароль.': 'Wrong username or password.',
-    'Нужно только ради картинки мира и максимума игроков. Используется неофициальный API VRChat, как у VRCX: VRChat его не поддерживает, так что на свой риск. Пароль не сохраняется. Остаётся только ключ сессии в %APPDATA%\\hd2_rpc\\vrc_session.json (никому его не отправляйте).': 'Only needed for the world image and the player limit. This uses the unofficial VRChat API, like VRCX: VRChat does not support it, so use it at your own risk. The password is not saved. Only a session key stays in %APPDATA%\\hd2_rpc\\vrc_session.json (do not send it to anyone).',
-    'Читается лог VRChat, память игры и аккаунт не нужны. Название мира в приватных инстансах (Invite, Invite+, Group) скрыто, пока не включено. Кнопка видна только публичным инстансам. Картинка мира и максимум игроков берутся из аккаунта VRChat, как в VRCX: это по желанию. Папка по умолчанию: ': 'The VRChat log is read: no game memory and no account needed. The world name in private instances (Invite, Invite+, Group) is hidden unless enabled. The button is shown for public instances only. The world image and player limit come from your VRChat account, like in VRCX: this is optional. Default folder: ',
-    'игроков: %d из %d': 'players: %d of %d',
+    'Нужно только ради картинки мира и максимума игроков. Используется неофициальный API VRChat: VRChat его не поддерживает, так что на свой риск. Пароль не сохраняется. Остаётся только ключ сессии в %APPDATA%\\hd2_rpc\\vrc_session.json (никому его не отправляйте).': 'Only needed for the world image and the player limit. This uses the unofficial VRChat API: VRChat does not support it, so use it at your own risk. The password is not saved. Only a session key stays in %APPDATA%\\hd2_rpc\\vrc_session.json (do not send it to anyone).',
 
     'Без игры': 'No game',
     'Экран': 'Screen',
@@ -59,6 +57,7 @@ EN_TEXT.update({
     'Приватный мир': 'Private world',
     'Мир загружается': 'Loading world',
     'игроков: %d': 'players: %d',
+    'игроков: %d из %d': 'players: %d of %d',
     'Присоединиться': 'Join',
     'VRChat найден': 'VRChat found',
 
