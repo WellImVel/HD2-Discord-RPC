@@ -6,6 +6,7 @@
   2. Ссылка на маленький файл: JSON {"version", "url", "notes", "download"} или просто номер версии.
 Проверка выключается галочкой «Проверять при запуске». Скачивание и замена exe запускаются только по вашему
 согласию (или по галочке «Ставить обновления сами»)."""
+import hashlib
 import json
 import os
 import re
@@ -48,6 +49,9 @@ def _https_or_empty(link) -> str:
     return link if link.lower().startswith(("http://", "https://")) else ""
 
 
+_HEX64 = re.compile(r"\b[0-9a-fA-F]{64}\b")
+
+
 def fetch_update_info(source, timeout=6.0):
     """Возвращает {"version", "url", "notes", "download"} (download - прямая ссылка на exe или "")."""
     url = normalize_source(source)
@@ -65,25 +69,48 @@ def fetch_update_info(source, timeout=6.0):
     if not isinstance(obj, dict):
         obj = {"version": text.splitlines()[0] if text else ""}
     download = _https_or_empty(obj.get("download"))
+    sha256, sha_url = str(obj.get("sha256") or "").lower(), _https_or_empty(obj.get("sha256_url"))
     if "tag_name" in obj:                                   # ответ GitHub Releases
         obj = {"version": obj.get("tag_name"), "url": obj.get("html_url"), "notes": obj.get("body")}
         for asset in json.loads(text).get("assets") or []:
             name = str(asset.get("name") or "").lower()
             if name.endswith(".exe") and not download:
                 download = _https_or_empty(asset.get("browser_download_url"))
+                digest = str(asset.get("digest") or "")                      # GitHub сам считает sha256 файла
+                if digest.lower().startswith("sha256:"):
+                    sha256 = digest[7:].lower()
+            elif name.endswith(".exe.sha256") or name == "sha256sums.txt":
+                sha_url = _https_or_empty(asset.get("browser_download_url"))
     if not str(obj.get("version") or "").strip():
         raise ValueError("в файле нет номера версии")
     return {"version": str(obj["version"]).strip()[:30], "url": _https_or_empty(obj.get("url")),
-            "notes": str(obj.get("notes") or "").strip()[:300], "download": download}
+            "notes": str(obj.get("notes") or "").strip()[:300], "download": download,
+            "sha256": sha256 if _HEX64.fullmatch(sha256 or "") else "", "sha256_url": sha_url}
 
 
-def download_exe(url: str, dest: str, min_size: int = MIN_EXE_SIZE, timeout: float = 30.0) -> int:
+def expected_sha256(info: dict, timeout: float = 10.0) -> str:
+    """Ожидаемая контрольная сумма exe: из файла .sha256 у релиза, иначе из данных GitHub; "" если её нет нигде."""
+    if info.get("sha256_url"):
+        import urllib.request
+        try:
+            req = urllib.request.Request(info["sha256_url"], headers={"User-Agent": "hd2_rpc/" + APP_VERSION})
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                m = _HEX64.search(resp.read(64 * 1024).decode("utf-8", "replace"))
+            if m:
+                return m.group(0).lower()
+        except Exception:
+            pass
+    return info.get("sha256") or ""
+
+
+def download_exe(url: str, dest: str, min_size: int = MIN_EXE_SIZE, timeout: float = 30.0, sha256: str = "") -> int:
     """Скачивает exe во временный файл рядом с целью и проверяет, что это похоже на программу Windows."""
     if not url.lower().startswith("https://") and not url.lower().startswith("http://127.0.0.1"):
         raise ValueError("скачивать можно только по https")
     import urllib.request
     tmp = dest + ".part"
     total = 0
+    digest = hashlib.sha256()
     try:
         req = urllib.request.Request(url, headers={"User-Agent": "hd2_rpc/" + APP_VERSION})
         with urllib.request.urlopen(req, timeout=timeout) as resp, open(tmp, "wb") as f:
@@ -95,11 +122,14 @@ def download_exe(url: str, dest: str, min_size: int = MIN_EXE_SIZE, timeout: flo
                 if not head:
                     head = chunk[:2]
                 total += len(chunk)
+                digest.update(chunk)
                 if total > MAX_EXE_SIZE:
                     raise ValueError("файл слишком большой")
                 f.write(chunk)
         if head != b"MZ" or total < min_size:
             raise ValueError("скачанный файл не похож на программу")
+        if sha256 and digest.hexdigest() != sha256.lower():
+            raise ValueError("контрольная сумма не совпала: файл повреждён или подменён")
         os.replace(tmp, dest)
         return total
     finally:

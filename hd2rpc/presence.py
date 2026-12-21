@@ -28,6 +28,31 @@ def render_template(text, ctx):
     return re.sub(r"\s{2,}", " ", out).strip(" \t-\u2013\u2014\u00b7|:,")
 
 
+def rpc_kwargs(args: dict) -> dict:
+    """Поля для pypresence: текстовый activity_type («watching») превращается в её перечисление."""
+    kw = dict(args)
+    kind = kw.pop("activity_type", None)
+    if kind:
+        try:
+            from pypresence import ActivityType
+            kw["activity_type"] = ActivityType[kind.upper()]
+        except Exception:
+            pass                    # старая pypresence: статус покажется как «Играет в»
+    return kw
+
+
+def game_texts(cfg: dict, game: str) -> dict:
+    """Свои тексты для игры из вкладки «Другие игры» (поиск без учёта регистра); пустые поля пропускаются."""
+    table = cfg.get("other_game_texts")
+    if not game or not isinstance(table, dict):
+        return {}
+    row = table.get(game.strip().lower())
+    if not isinstance(row, dict):
+        return {}
+    return {k: str(v).strip() for k, v in row.items()
+            if k in ("details", "state", "large_image", "large_text") and str(v).strip()}
+
+
 def presence_args(cfg: dict, prefix: str, start: int, ctx=None) -> dict:
     """Собирает поля статуса из настроек.
     prefix "" - профиль «в игре», "idle_" - профиль «без игры».
@@ -61,6 +86,10 @@ def presence_args(cfg: dict, prefix: str, start: int, ctx=None) -> dict:
                 args["state"] = (args["state"] + " · " if args.get("state") else "") + text
     if prefix == "other_":
         game = (ctx or {}).get("game") or ""
+        own = game_texts(cfg, game)         # свои тексты именно для этой игры главнее общих
+        for k in ("details", "state", "large_image", "large_text"):
+            if own.get(k):
+                args[k] = own[k]
         if game:
             args["name"] = game             # Discord покажет «Играет в <игра>»
             cover = (ctx or {}).get("cover")

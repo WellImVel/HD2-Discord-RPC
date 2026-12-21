@@ -5,7 +5,7 @@ import os
 import sys
 from .i18n import T, set_language
 
-APP_VERSION = "2.2.1"
+APP_VERSION = "2.3.3"
 UPDATE_SOURCE = "WellImVel/HD2-Discord-RPC"      # GitHub-репозиторий, откуда берутся обновления
 APP_NAME = "hd2_rpc"
 APP_TITLE = "Helldivers 2 - Discord Rich Presence"
@@ -96,6 +96,7 @@ DEFAULTS = {
     "update_url": "",               # необязательно: свой источник вместо UPDATE_SOURCE (owner/repo или ссылка)
     "app_title": "",                # своё название в шапке окна ("" = Helldivers 2)
     "app_subtitle": "",             # своя подпись под ним ("" = Discord Rich Presence)
+    "status_hidden": False,         # статус временно скрыт из Discord (кнопка в трее и в окне)
     "hd2_enabled": True,            # вкладка и режим Helldivers 2 (выключено: вкладка скрыта, игра не отслеживается)
     "vrc_enabled": True,            # VRChat: мир, тип инстанса и игроки в Discord (по логу игры)
     "vrc_name_status": True,        # «Играет в <название мира>»
@@ -106,6 +107,7 @@ DEFAULTS = {
     "vrc_timer": True,              # время в этом мире
     "vrc_cover": True,              # обложка VRChat из Steam вместо картинки мира
     "vrc_world_image": True,        # картинка и максимум игроков мира (работает только после входа в VRChat)
+    "vrc_media": False,             # «Смотрит» / «Слушает»: что играет в видеоплеере мира (по логу и публичному oEmbed)
     "vrc_large_image": "",          # свой ключ или ссылка картинки
     "vrc_log_dir": "",              # папка логов, если не стандартная
     "install_choice": "",           # "" = ещё не спрашивали, "installed" / "portable"
@@ -116,12 +118,18 @@ DEFAULTS = {
     # --- профили настроек ---
     "profiles": {},
     "active_profile": "",
+    # свои тексты для отдельных игр во вкладке «Другие игры»: {"название игры": {"details": ..., ...}}
+    "other_game_texts": {},
+    # правила автопереключения профиля: [{"kind": "time"|"exe", "value": "22:00-06:00"|"game.exe", "profile": "..."}]
+    "auto_rules": [],
+    "auto_base": "",                # профиль, выбранный вручную, пока работает автопереключение
+    "wizard_done": False,           # мастер первого запуска уже показан
 }
 
 # что входит в профиль: всё про вид статуса, но не программа, не ID и не тема
 NOT_IN_PROFILE = {"other_enabled", "other_known", "other_auto", "other_cover", "other_games", "other_ignore", "other_details", "other_state", "other_large_image", "other_large_text", "other_show_timer", "client_id", "autostart", "start_minimized", "exit_with_game", "theme", "ui_lang", "update_url", "update_check", "update_auto", "install_choice", "start_menu", "app_title", "app_subtitle",
                   "party_interval", "profiles", "active_profile"}
-NOT_IN_PROFILE |= {k for k in DEFAULTS if k.startswith("vrc_")} | {"hd2_enabled"}
+NOT_IN_PROFILE |= {k for k in DEFAULTS if k.startswith("vrc_")} | {"hd2_enabled", "status_hidden", "other_game_texts", "auto_rules", "auto_base", "wizard_done"}
 PROFILE_KEYS = [k for k in DEFAULTS if k not in NOT_IN_PROFILE]
 DEFAULT_PROFILE = "Основной"
 QUIET_PROFILE = "Тихий"

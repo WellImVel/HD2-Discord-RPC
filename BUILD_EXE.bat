@@ -78,7 +78,12 @@ if exist dist\hd2_rpc.exe (
 )
 set "ICON_ARG="
 if exist app_icon.ico set "ICON_ARG=--icon app_icon.ico"
-%PY% -m PyInstaller --onefile --noconsole %ICON_ARG% --hidden-import pystray._win32 --paths . --name hd2_rpc hd2_rpc.py
+set "VER_ARG="
+if exist make_version_file.py (
+    %PY% make_version_file.py version_info.txt
+    if exist version_info.txt set "VER_ARG=--version-file version_info.txt"
+)
+%PY% -m PyInstaller --onefile --noconsole %ICON_ARG% %VER_ARG% --hidden-import pystray._win32 --paths . --name hd2_rpc hd2_rpc.py
 if errorlevel 1 (
     echo ERROR: build failed.
     pause

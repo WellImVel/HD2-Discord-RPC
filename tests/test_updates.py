@@ -8,7 +8,7 @@ import os
 import tempfile
 
 from hd2rpc import updates
-from hd2rpc.updates import (build_swap_script, download_exe, fetch_update_info, is_newer, is_valid_source,
+from hd2rpc.updates import (expected_sha256, build_swap_script, download_exe, fetch_update_info, is_newer, is_valid_source,
                             normalize_source, parse_version)
 
 
@@ -18,6 +18,7 @@ class Handler(BaseHTTPRequestHandler):
              "/gh": json.dumps({"tag_name": "v2.5.0", "html_url": "https://github.com/o/r/releases/tag/v2.5.0",
                                 "body": "notes", "assets": [{"name": "src.zip", "browser_download_url": "https://x/src.zip"},
                                                             {"name": "hd2_rpc.exe", "browser_download_url": "https://x/hd2_rpc.exe"}]}),
+             "/sum": "%s  hd2_rpc.exe\n" % ("ab" * 32),
              "/exe": "MZ" + "0" * 2000, "/notexe": "<html>" + "0" * 2000, "/empty": "{}", "/bad": json.dumps({"version": "9", "url": "javascript:x"})}
 
     def do_GET(self):
@@ -61,6 +62,30 @@ class UpdateTests(unittest.TestCase):
         i = fetch_update_info(self.base + "/gh")
         self.assertEqual((i["version"], i["download"]), ("v2.5.0", "https://x/hd2_rpc.exe"))
         self.assertTrue(is_newer(i["version"], "2.0.0"))
+
+    def test_checksum_sources(self):
+        info = {"sha256_url": self.base + "/sum", "sha256": "cd" * 32}
+        self.assertEqual(expected_sha256(info), "ab" * 32)                  # файл .sha256 важнее
+        self.assertEqual(expected_sha256({"sha256_url": self.base + "/nope", "sha256": "cd" * 32}), "cd" * 32)
+        self.assertEqual(expected_sha256({}), "")
+
+    def test_github_asset_digest(self):
+        h = "ef" * 32
+        Handler.PAGES["/gh2"] = json.dumps({"tag_name": "v3", "assets": [
+            {"name": "hd2_rpc.exe", "browser_download_url": "https://x/e.exe", "digest": "sha256:" + h},
+            {"name": "hd2_rpc.exe.sha256", "browser_download_url": "https://x/e.exe.sha256"}]})
+        i = fetch_update_info(self.base + "/gh2")
+        self.assertEqual((i["sha256"], i["sha256_url"]), (h, "https://x/e.exe.sha256"))
+
+    def test_download_checks_hash(self):
+        import hashlib
+        dest = os.path.join(tempfile.mkdtemp(), "ok.exe")
+        good = hashlib.sha256(("MZ" + "0" * 2000).encode()).hexdigest()
+        self.assertEqual(download_exe(self.base + "/exe", dest, min_size=100, sha256=good), 2002)
+        bad = os.path.join(tempfile.mkdtemp(), "bad.exe")
+        with self.assertRaises(ValueError):
+            download_exe(self.base + "/exe", bad, min_size=100, sha256="00" * 32)
+        self.assertFalse(os.path.exists(bad) or os.path.exists(bad + ".part"))
 
     def test_normalize(self):
         api = "https://api.github.com/repos/o/r/releases/latest"

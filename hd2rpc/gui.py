@@ -1,90 +1,17 @@
-"""Окно настроек, трей, темы."""
-import base64
-import io
-import os
-import queue
-import sys
-import threading
-import time
-import tkinter as tk
-from tkinter import filedialog, messagebox, simpledialog, ttk
-from .deps import Image, ImageDraw, HAVE_PIL, HAVE_WGC, pystray, HAVE_TRAY
-from .assets import ICON_128_B64, ICON_48_B64
-from .games import download_known, load_known, parse_manual
-from .library import exe_for, list_programs
-from .appassets import asset_ids, fetch_asset
-from . import appicon
-from .covers import download_image
-from .installer import APP_FOLDER, copy_program, create_shortcut, default_install_dir, launch_after_exit, prompt_mode, same_path
-from .config import DEFAULT_HEADER, UPDATE_SOURCE, APP_NAME, APP_TITLE, APP_VERSION, DEFAULT_PROFILE, PROFILE_KEYS, apply_profile, config_path, ensure_profiles, launch_command, load_config, profile_snapshot, save_config, set_autostart
-from .i18n import T, set_language
-from .worker import Worker, find_game
-from .presence import presence_args
-from . import vrcapi
-from .vrchat import default_log_dir, is_hidden, vrchat_args
-from .detect import PartyDetector, bring_game_to_front
-from .updates import can_self_update, download_exe, fetch_update_info, is_newer, schedule_replace
-
-# ---------------- Окно ----------------
-
-TEXT_FIELDS = [
-    ("name", "Название («Играет в …»)"),
-    ("details", "Первая строка"),
-    ("state", "Вторая строка"),
-    ("large_image", "Большая картинка (ключ)"),
-    ("large_text", "Подсказка большой"),
-    ("small_image", "Малая картинка (ключ)"),
-    ("small_text", "Подсказка малой"),
-]
-
-# Палитры. Цвета взяты с референсов персонажа:
-#   gold     - белый/чёрный/золотой с оранжевыми плавниками
-#   graffiti - тёмно-синий с розовой и голубой краской, терракотовые крылья
-#   crimson  - чёрно-малиновая, под иконку программы
-THEMES = {
-    "gold": {
-        "name": "Белая с золотом",
-        "bg": "#16161a", "panel": "#1f1f25", "fg": "#f4f1ea", "muted": "#8d8a83",
-        "accent": "#f2b705", "accent2": "#e9701c", "accent_fg": "#16161a",
-        "entry": "#2a2a32", "btn": "#2a2a32", "border": "#3a3a44",
-        "ok": "#7bd88f", "log_bg": "#111114",
-    },
-    "graffiti": {
-        "name": "Граффити",
-        "bg": "#1c1d2e", "panel": "#25263a", "fg": "#efe9e4", "muted": "#8f8aa0",
-        "accent": "#e0467c", "accent2": "#3e8fd0", "accent_fg": "#ffffff",
-        "entry": "#2f3050", "btn": "#2f3050", "border": "#44466a",
-        "ok": "#5fd3a0", "log_bg": "#15162a",
-    },
-    # красно-чёрная, под иконку: малиновый фон иконки, чёрный мех, красные глаза
-    "crimson": {
-        "name": "Малиновая ночь",
-        "bg": "#16101a", "panel": "#201522", "fg": "#f3e7eb", "muted": "#9b8590",
-        "accent": "#e2415f", "accent2": "#ff7a8c", "accent_fg": "#ffffff",
-        "entry": "#2c1d2f", "btn": "#2c1d2f", "border": "#4d2c40",
-        "ok": "#6fd6a0", "log_bg": "#100a13",
-    },
-}
-THEME_BY_NAME = {t["name"]: key for key, t in THEMES.items()}
+"""Главное окно программы: сборка вкладок, трей, сохранение настроек. Остальное лежит в ui_*.py."""
+from .uicommon import *  # noqa: F401,F403
+from .ui_autoswitch import AutoSwitchMixin
+from .ui_gametexts import GameTextsMixin
+from .ui_wizard import WizardMixin
+from .ui_vrchat import VRChatTabMixin
+from .ui_other import OtherTabMixin
+from .ui_preview import PreviewMixin
+from .ui_custom import CustomizeMixin
+from .ui_install import InstallMixin
+from .ui_files import FilesMixin
 
 
-
-CHAR_STORE = (1400, 1400)   # во сколько пикселей храним выбранную картинку персонажа
-CHAR_MAX_W = 520            # самая широкая картинка в окне (дальше окно слишком широкое)
-
-
-def tray_image():
-    custom = appicon.load_custom()
-    if custom is not None:
-        return custom
-    return Image.open(io.BytesIO(base64.b64decode(ICON_128_B64))).convert("RGBA")
-
-
-def character_path() -> str:
-    return os.path.join(os.path.dirname(config_path()), "character.png")
-
-
-class App:
+class App(AutoSwitchMixin, GameTextsMixin, WizardMixin, VRChatTabMixin, OtherTabMixin, PreviewMixin, CustomizeMixin, InstallMixin, FilesMixin):
     def __init__(self, start_hidden: bool, config_existed=None) -> None:
         if config_existed is None:
             config_existed = os.path.exists(config_path())
@@ -138,6 +65,7 @@ class App:
                              daemon=True).start()
         self.worker = Worker(lambda: self.cfg, self.events.put)
         self.worker.start()
+        self._autoswitch_start()
 
         if HAVE_TRAY:
             self._start_tray()
@@ -154,6 +82,7 @@ class App:
                 pass
         if not start_hidden:
             self.root.after(700, self._maybe_install_prompt)
+            self.root.after(1500, self._maybe_wizard)
 
     # ----- горячие клавиши на любой раскладке -----
     # Tk привязывает Ctrl+C/V/X/A к латинским буквам, поэтому на русской раскладке они не работают.
@@ -196,141 +125,6 @@ class App:
         ttk.Checkbutton(parent, text=text, variable=var).grid(
             row=row, column=col, columnspan=span, sticky="w", padx=6, pady=2)
         self.bools[key] = var
-
-    def _vrchat_tab(self, parent):
-        """VRChat: мир, тип инстанса и игроки в Discord (по логу игры)."""
-        pad = {"padx": 6, "pady": 2}
-        f = ttk.Frame(parent, padding=(6, 4))
-        f.columnconfigure(1, weight=1)
-        rows = (("vrc_enabled", T("Включить")), ("vrc_name_status", T("Мир в «Играет в…»")),
-                ("vrc_instance", T("Тип инстанса и игроки")), ("vrc_platform", T("Платформа (VR / Desktop)")),
-                ("vrc_private_details", T("Мир в приватных инстансах")),
-                ("vrc_join_button", T("Кнопка «Присоединиться»")),
-                ("vrc_timer", T("Время в этом мире")), ("vrc_cover", T("Обложка VRChat из Steam")))
-        for i, (key, text) in enumerate(rows):
-            self._check_at(f, key, text, i // 2, i % 2)
-        self._check_at(f, "vrc_world_image", T("Картинка мира (нужен вход)"), 4, 0)
-        lrow = ttk.Frame(f)
-        lrow.grid(row=4, column=1, sticky="w", **pad)
-        self.vrc_login_lbl = ttk.Label(lrow, text="", style="Sub.TLabel")
-        self.vrc_login_lbl.pack(side="left", padx=(0, 8))
-        self.vrc_login_btn = ttk.Button(lrow, text=T("Войти…"), command=self.vrc_login_dialog)
-        self.vrc_login_btn.pack(side="left")
-        self._entry(f, "vrc_large_image", T("Своя картинка: ключ или ссылка"), 5, width=30)
-        row = ttk.Frame(f)
-        row.grid(row=6, column=0, columnspan=2, sticky="ew", **pad)
-        row.columnconfigure(1, weight=1)
-        ttk.Label(row, text=T("Папка логов VRChat")).grid(row=0, column=0, sticky="w")
-        self.vars["vrc_log_dir"] = tk.StringVar(value=str(self.cfg.get("vrc_log_dir", "")))
-        ttk.Entry(row, textvariable=self.vars["vrc_log_dir"]).grid(row=0, column=1, sticky="ew", padx=8)
-        ttk.Button(row, text=T("Выбрать…"), command=self.choose_vrc_dir).grid(row=0, column=2)
-        self.vrc_status = ttk.Label(f, text="", style="Sub.TLabel", wraplength=560, justify="left")
-        self.vrc_status.grid(row=7, column=0, columnspan=2, sticky="w", **pad)
-        self._refresh_vrc_status()
-        self._refresh_vrc_login()
-        return f
-
-    def _refresh_vrc_login(self) -> None:
-        api = vrcapi.client()
-        if api.logged_in:
-            self.vrc_login_lbl.configure(text=T("Вход выполнен: %s") % api.user)
-            self.vrc_login_btn.configure(text=T("Выйти"), command=self.vrc_logout)
-        else:
-            self.vrc_login_lbl.configure(text=T("Вход в VRChat не выполнен"))
-            self.vrc_login_btn.configure(text=T("Войти…"), command=self.vrc_login_dialog)
-
-    def vrc_login_dialog(self) -> None:
-        win = tk.Toplevel(self.root)
-        win.title(T("Вход в VRChat"))
-        win.configure(bg=self.t["bg"])
-        win.resizable(False, False)
-        win.transient(self.root)
-        f = ttk.Frame(win, padding=14)
-        f.grid()
-        ttk.Label(f, justify="left", wraplength=380, style="Hint.TLabel", text=T(
-            "Нужно только ради картинки мира и максимума игроков. Используется неофициальный API VRChat: "
-            "VRChat его не поддерживает, так что на свой риск. Пароль не сохраняется. Остаётся только ключ сессии "
-            "в %APPDATA%\\hd2_rpc\\vrc_session.json (никому его не отправляйте).")).grid(
-            row=0, column=0, columnspan=2, sticky="w", pady=(0, 10))
-        ttk.Label(f, text=T("Логин или e-mail")).grid(row=1, column=0, sticky="w", pady=3)
-        user = tk.StringVar()
-        ttk.Entry(f, textvariable=user, width=30).grid(row=1, column=1, pady=3, padx=(10, 0))
-        ttk.Label(f, text=T("Пароль")).grid(row=2, column=0, sticky="w", pady=3)
-        pw = tk.StringVar()
-        ttk.Entry(f, textvariable=pw, width=30, show="\u2022").grid(row=2, column=1, pady=3, padx=(10, 0))
-        btn = ttk.Button(f, text=T("Войти"), style="Accent.TButton")
-        btn.grid(row=3, column=1, sticky="e", pady=(10, 0))
-
-        def go() -> None:
-            u, p = user.get().strip(), pw.get()
-            if not u or not p:
-                return
-            pw.set("")
-            btn.configure(state="disabled")
-            self.vrc_win = win
-            threading.Thread(target=lambda: self.events.put(("vrcauth", vrcapi.client().login(u, p))),
-                             daemon=True).start()
-        btn.configure(command=go)
-        win.bind("<Return>", lambda _e: go())
-        win.bind("<Destroy>", lambda e: setattr(self, "vrc_win", None) if e.widget is win else None)
-        win.geometry("+%d+%d" % (self.root.winfo_rootx() + 120, self.root.winfo_rooty() + 120))
-
-    def _on_vrc_auth(self, res: dict) -> None:
-        win = getattr(self, "vrc_win", None)
-        status = res.get("status")
-        if status == "2fa":
-            code = simpledialog.askstring(APP_TITLE, T("Код двухфакторной защиты VRChat (из приложения-аутентификатора, "
-                                                       "из письма или резервный):"), parent=win or self.root)
-            if code:
-                threading.Thread(target=lambda: self.events.put(("vrcauth", vrcapi.client().verify(code))),
-                                 daemon=True).start()
-                return
-            status = "error"
-            res = {"status": "error", "message": "cancel"}
-        if status == "ok":
-            if win is not None:
-                try:
-                    win.destroy()
-                except tk.TclError:
-                    pass
-            self.log(T("Вход в VRChat выполнен: %s") % res.get("name", ""))
-        elif status == "error":
-            msg = res.get("message", "")
-            if win is not None:
-                try:
-                    for w in win.winfo_children()[0].winfo_children():
-                        if w.winfo_class() == "TButton":
-                            w.configure(state="normal")
-                except tk.TclError:
-                    pass
-            if msg != "cancel":
-                messagebox.showerror(APP_TITLE, {"bad_credentials": T("Неверный логин или пароль."),
-                                                 "bad_code": T("Неверный код.")}.get(
-                    msg, T("Не удалось войти: %s") % msg), parent=win or self.root)
-        self._refresh_vrc_login()
-        self.refresh_preview()
-
-    def vrc_logout(self) -> None:
-        threading.Thread(target=lambda: (vrcapi.client().logout(), self.events.put(("vrcauth", {"status": "out"}))),
-                         daemon=True).start()
-        self.log(T("Вы вышли из VRChat"))
-
-    def choose_vrc_dir(self) -> None:
-        path = filedialog.askdirectory(title=T("Папка логов VRChat"), initialdir=default_log_dir())
-        if path:
-            self.vars["vrc_log_dir"].set(path)
-
-    def _refresh_vrc_status(self) -> None:
-        if not hasattr(self, "vrc_status"):
-            return
-        if self.detected_other != "VRChat":
-            text = T("Сейчас: VRChat не запущена")
-        elif self.detected_vrc is None:
-            text = T("Сейчас: VRChat запущена, мир не определён (меню или загрузка)")
-        else:
-            v = self.detected_vrc
-            text = T("Сейчас: %s · %s #%s · игроков: %d") % (v["world_name"] or "?", v["type"], v["number"], v["players"])
-        self.vrc_status.configure(text=text)
 
     def apply_hd2_tabs(self) -> None:
         """Вкладки «Helldivers 2» и «Экран» можно скрыть вместе с режимом игры."""
@@ -479,6 +273,9 @@ class App:
                    command=self.on_close).pack(side="left", padx=8)
         if HAVE_TRAY:
             ttk.Button(btns, text=T("Выход"), command=self.quit).pack(side="left")
+        self.hide_btn = ttk.Button(btns, command=self.toggle_hidden)
+        self.hide_btn.pack(side="right")
+        self._refresh_hide_btn()
 
         self.log_frame = ttk.LabelFrame(main, text=T("Журнал"))
         self.log_frame.grid(row=4, column=0, sticky="ew", **pad)
@@ -503,202 +300,6 @@ class App:
         y = max((sh - h) // 2 - 20, 0)
         self.root.geometry("+%d+%d" % (x, y))
 
-    def _other_tab(self, parent):
-        """Любая игра, кроме Helldivers 2: название берётся из процесса."""
-        pad = {"padx": 6, "pady": 2}
-        f = ttk.Frame(parent, padding=(6, 4))
-        f.columnconfigure(1, weight=1)
-        self._check(f, "other_enabled", T("Показывать другие игры (когда Helldivers 2 не запущена)"), 0)
-        self._check(f, "other_known", T("Узнавать игры по каталогу Discord"), 1)
-        row = ttk.Frame(f)
-        row.grid(row=2, column=0, columnspan=2, sticky="w", **pad)
-        ttk.Button(row, text=T("Скачать / обновить каталог"), command=self.download_games).pack(side="left")
-        self.games_info = ttk.Label(row, text="", style="Sub.TLabel")
-        self.games_info.pack(side="left", padx=8)
-        lists = ttk.Frame(f)
-        lists.grid(row=3, column=0, columnspan=2, sticky="ew", **pad)
-        lists.columnconfigure(0, weight=1)
-        lists.columnconfigure(1, weight=1)
-        for col, (kind, label) in enumerate((("manual", T("Свой список")),
-                                             ("ignore", T("Не считать играми")))):
-            head = ttk.Frame(lists)
-            head.grid(row=0, column=col, sticky="ew", padx=(8 if col else 0, 0))
-            ttk.Label(head, text=label).pack(side="left")
-            ttk.Button(head, text=T("Выбрать…"), command=lambda k=kind: self.pick_programs(k)).pack(
-                side="right")
-        self.other_text = tk.Text(lists, height=3, width=30, wrap="none", relief="flat", bd=0,
-                                  font=("Consolas", 9))
-        self.other_text.grid(row=1, column=0, sticky="ew")
-        self.other_text.insert("1.0", self.cfg.get("other_games", ""))
-        self.other_text.bind("<KeyRelease>", lambda _e: self.refresh_preview())
-        self.ignore_text = tk.Text(lists, height=3, width=30, wrap="none", relief="flat", bd=0,
-                                   font=("Consolas", 9))
-        self.ignore_text.grid(row=1, column=1, sticky="ew", padx=(8, 0))
-        self.ignore_text.insert("1.0", self.cfg.get("other_ignore", ""))
-        self._entry(f, "other_details", T("Первая строка ({game} = игра)"), 5, width=36)
-        self._entry(f, "other_state", T("Вторая строка"), 6, width=36)
-        ttk.Label(f, text=T("Большая картинка: ключ | подсказка")).grid(row=7, column=0, sticky="w", **pad)
-        imgrow = ttk.Frame(f)
-        imgrow.grid(row=7, column=1, sticky="w")
-        for col, key in enumerate(("other_large_image", "other_large_text")):
-            self.vars[key] = tk.StringVar(value=str(self.cfg.get(key, "")))
-            ttk.Entry(imgrow, textvariable=self.vars[key], width=17).grid(row=0, column=col, padx=6)
-        self._check_at(f, "other_show_timer", T("Показывать время игры"), 8, 0)
-        self._check_at(f, "other_cover", T("Брать обложку игры (Steam)"), 8, 1)
-        self._check(f, "other_auto", T("Угадывать игры по папкам Steam / Epic / GOG, если их нет в каталоге"), 9)
-        self._refresh_games_info()
-        return f
-
-    def pick_programs(self, kind: str) -> None:
-        """Окно со списком программ из Steam / Epic / GOG и запущенных игр: отметить вместо ручного ввода."""
-        items = list_programs()
-        dlg = tk.Toplevel(self.root)
-        dlg.title(T("Выбор программ"))
-        dlg.configure(bg=self.t["bg"])
-        dlg.transient(self.root)
-        dlg.geometry("+%d+%d" % (self.root.winfo_rootx() + 40, self.root.winfo_rooty() + 40))
-        top = ttk.Frame(dlg, padding=8)
-        top.pack(fill="both", expand=True)
-        ttk.Label(top, text=T("Выберите программы (Ctrl или Shift для нескольких):")).pack(anchor="w")
-        flt = tk.StringVar()
-        ttk.Entry(top, textvariable=flt).pack(fill="x", pady=4)
-        tv = ttk.Treeview(top, columns=("src", "run"), selectmode="extended", height=12)
-        tv.heading("#0", text=T("Название"))
-        tv.heading("src", text=T("Сервис"))
-        tv.heading("run", text=T("Сейчас"))
-        tv.column("#0", width=300)
-        tv.column("src", width=70, anchor="center")
-        tv.column("run", width=80, anchor="center")
-        sb = ttk.Scrollbar(top, orient="vertical", command=tv.yview)
-        tv.configure(yscrollcommand=sb.set)
-        tv.pack(side="left", fill="both", expand=True)
-        sb.pack(side="left", fill="y")
-        shown = {}
-
-        def fill(*_a) -> None:
-            tv.delete(*tv.get_children())
-            shown.clear()
-            q = flt.get().strip().lower()
-            for it in items:
-                if q and q not in it["name"].lower():
-                    continue
-                iid = tv.insert("", "end", text=it["name"],
-                                values=(it.get("source") or "", T("запущено") if it.get("running") else ""))
-                shown[iid] = it
-
-        def ok() -> None:
-            chosen = [shown[i] for i in tv.selection() if i in shown]
-            dlg.destroy()
-            self._apply_picked(kind, chosen)
-
-        flt.trace_add("write", fill)
-        fill()
-        bar = ttk.Frame(dlg, padding=(8, 0, 8, 8))
-        bar.pack(fill="x")
-        ttk.Button(bar, text=T("Добавить выбранные"), command=ok, style="Accent.TButton").pack(side="left")
-        ttk.Button(bar, text=T("Отмена"), command=dlg.destroy).pack(side="left", padx=8)
-        if not items:
-            ttk.Label(bar, text=T("Ничего не найдено (Steam / Epic / GOG и запущенные игры)"),
-                      style="Warn.TLabel").pack(side="left")
-        dlg.grab_set()
-
-    def _apply_picked(self, kind: str, chosen: list) -> None:
-        box = self.ignore_text if kind == "ignore" else self.other_text
-        have = {ln.strip().lower() for ln in box.get("1.0", "end").splitlines()}
-        lines = []
-        for it in chosen:
-            if kind == "ignore":
-                line = it["name"]
-            else:
-                exe = exe_for(it)
-                if not exe:
-                    self.log(T("Не нашёл exe для «%s», впишите вручную") % it["name"])
-                    continue
-                line = "%s = %s" % (exe, it["name"])
-            if line.lower() not in have:
-                lines.append(line)
-                have.add(line.lower())
-        if lines:
-            text = box.get("1.0", "end").rstrip("\n")
-            box.delete("1.0", "end")
-            box.insert("1.0", (text + "\n" if text else "") + "\n".join(lines))
-            self.refresh_preview()
-
-    def _asset_photo(self, cid: str, key: str, size: int, circle: bool):
-        """Картинка по ключу из приложения Discord для предпросмотра (грузится в фоне, пока None)."""
-        if not cid.isdigit() or not HAVE_PIL:
-            return None
-        k = (cid, key)
-        if k in self.asset_bytes:
-            data = self.asset_bytes[k]
-            if not data:
-                return None
-            pk = (cid, key, size, circle)
-            if pk not in self.asset_photos:
-                try:
-                    im = Image.open(io.BytesIO(data)).convert("RGBA")
-                    w, h = im.size
-                    side = min(w, h)
-                    im = im.crop(((w - side) // 2, (h - side) // 2, (w + side) // 2, (h + side) // 2))
-                    im = im.resize((size, size), Image.LANCZOS)
-                    if circle:
-                        mask = Image.new("L", (size * 4, size * 4), 0)
-                        ImageDraw.Draw(mask).ellipse((0, 0, size * 4 - 1, size * 4 - 1), fill=255)
-                        im.putalpha(mask.resize((size, size), Image.LANCZOS))
-                    buf = io.BytesIO()
-                    im.save(buf, "PNG")
-                    self.asset_photos[pk] = tk.PhotoImage(data=base64.b64encode(buf.getvalue()))
-                except Exception:
-                    self.asset_photos[pk] = None
-            return self.asset_photos[pk]
-        if k not in self.asset_pending:
-            self.asset_pending.add(k)
-
-            def work() -> None:
-                data = None
-                try:
-                    ids = self.asset_ids_cache.get(cid)
-                    if ids is None:
-                        ids = self.asset_ids_cache[cid] = asset_ids(cid)
-                    data = fetch_asset(cid, key, ids)
-                except Exception:
-                    data = None
-                self.events.put(("assetimg", cid, key, data))
-
-            threading.Thread(target=work, daemon=True).start()
-        return None
-
-    def _load_cover(self, url: str) -> None:
-        """Качает обложку в фоне для предпросмотра."""
-        self.cover_photo = None
-        if not url or not HAVE_PIL:
-            self.refresh_preview()
-            return
-
-        def work() -> None:
-            try:
-                self.events.put(("coverimg", download_image(url)))
-            except Exception:
-                self.events.put(("coverimg", b""))
-
-        threading.Thread(target=work, daemon=True).start()
-
-    def _set_cover_image(self, data: bytes) -> None:
-        self.cover_photo = None
-        if data and HAVE_PIL:
-            try:
-                im = Image.open(io.BytesIO(data)).convert("RGB")
-                w, h = im.size
-                side = min(w, h)                                    # по центру, как обрежет Discord
-                im = im.crop(((w - side) // 2, (h - side) // 2, (w + side) // 2, (h + side) // 2))
-                im = im.resize((72, 72), Image.LANCZOS)
-                buf = io.BytesIO()
-                im.save(buf, "PNG")
-                self.cover_photo = tk.PhotoImage(data=base64.b64encode(buf.getvalue()))
-            except Exception:
-                self.cover_photo = None
-        self.refresh_preview()
-
     def _style_text(self, box) -> None:
         """Многострочное поле в цвет темы (как обычные поля ввода)."""
         t = self.t
@@ -706,22 +307,6 @@ class App:
                       selectforeground=t["accent_fg"], relief="flat", bd=0, padx=6, pady=4,
                       highlightthickness=1, highlightbackground=t["border"], highlightcolor=t["accent"],
                       font=("Segoe UI", 9))
-
-    def _refresh_games_info(self) -> None:
-        n = len(load_known())
-        self.games_info.configure(text=(T("В каталоге: %d программ") % n) if n else T("Каталог не скачан"))
-
-    def download_games(self) -> None:
-        self.games_info.configure(text=T("Скачиваю..."))
-
-        def work() -> None:
-            try:
-                n = download_known()
-                self.events.put(("games", n, None))
-            except Exception as e:
-                self.events.put(("games", 0, str(e)))
-
-        threading.Thread(target=work, daemon=True).start()
 
     def _screen_tab(self, parent):
         """Всё, что программа узнаёт с экрана игры: корабль или миссия, размер отряда."""
@@ -769,19 +354,27 @@ class App:
         self._check(of, "autostart", T("Запускать вместе с Windows"), 0)
         self._check(of, "start_minimized", T("Запускаться свёрнутой в трей"), 1)
         self._check(of, "exit_with_game", T("Закрываться вместе с игрой"), 2)
-        ttk.Button(of, text=T("Запускаться вместе с игрой (Steam)…"),
-                   command=self.show_steam_dialog).grid(row=3, column=0, columnspan=2, sticky="w", **pad)
-
-        ttk.Button(of, text=T("Кастомизация…"), command=self.show_custom_dialog).grid(
-            row=4, column=0, columnspan=2, sticky="w", **pad)
+        r3 = ttk.Frame(of)
+        r3.grid(row=3, column=0, columnspan=2, sticky="w", **pad)
+        ttk.Button(r3, text=T("Запускаться вместе с игрой (Steam)…"), command=self.show_steam_dialog).pack(side="left")
+        ttk.Button(r3, text=T("Автопереключение профилей…"), command=self.show_rules_dialog).pack(side="left", padx=8)
+        r4 = ttk.Frame(of)
+        r4.grid(row=4, column=0, columnspan=2, sticky="w", **pad)
+        ttk.Button(r4, text=T("Кастомизация…"), command=self.show_custom_dialog).pack(side="left")
+        ttk.Button(r4, text=T("Мастер настройки…"), command=self.show_wizard).pack(side="left", padx=8)
         lrow = ttk.Frame(of)
         lrow.grid(row=5, column=0, columnspan=2, sticky="w", **pad)
         ttk.Label(lrow, text="Язык / Language").pack(side="left")
         self.vars["ui_lang"] = tk.StringVar(value=self.cfg.get("ui_lang", "auto"))
         ttk.Combobox(lrow, state="readonly", width=8, values=("auto", "ru", "en"),
                      textvariable=self.vars["ui_lang"]).pack(side="left", padx=(10, 0))
+        trow = ttk.Frame(of)
+        trow.grid(row=6, column=0, columnspan=2, sticky="w", **pad)
+        ttk.Button(trow, text=T("Экспорт профиля…"), command=self.export_profile_file).pack(side="left")
+        ttk.Button(trow, text=T("Импорт профиля…"), command=self.import_profile_file).pack(side="left", padx=8)
+        ttk.Button(trow, text=T("Сохранить журнал…"), command=self.save_log_file).pack(side="left")
         urow = ttk.Frame(of)
-        urow.grid(row=6, column=0, columnspan=2, sticky="w", **pad)
+        urow.grid(row=7, column=0, columnspan=2, sticky="w", **pad)
         self._check(urow, "update_check", T("Проверять при запуске"), 0, span=1)
         self._check_at(urow, "update_auto", T("Ставить сами (exe)"), 0, 1)
         ttk.Button(urow, text=T("Проверить обновления") + " (v%s)" % APP_VERSION,
@@ -789,7 +382,7 @@ class App:
         if not HAVE_TRAY:
             ttk.Label(of, text=T("(нет pystray/pillow: значка в трее не будет, "
                                "закрытие окна выключит программу)"),
-                      style="Warn.TLabel").grid(row=7, column=0, columnspan=2, sticky="w", **pad)
+                      style="Warn.TLabel").grid(row=8, column=0, columnspan=2, sticky="w", **pad)
         return of
 
     # ----- тема -----
@@ -892,222 +485,6 @@ class App:
             if self.icon_prev is not None:
                 self.icon_prev.configure(bg=t["entry"])
 
-    # ----- предпросмотр -----
-    def _build_preview(self, parent) -> None:
-        self.pv_frame = ttk.LabelFrame(parent, text=T("Предпросмотр: так увидят другие"))
-        self.pv_frame.pack(fill="x")
-        card = self.pv_card = tk.Frame(self.pv_frame, bd=0, highlightthickness=1)
-        card.pack(fill="x", padx=8, pady=8)
-        self.pv_spacer = tk.Frame(card, width=340, height=1, bd=0)   # минимальная ширина карточки
-        self.pv_spacer.pack()
-        self.pv_head = tk.Label(card, text=T("Играет в"), anchor="w", font=("Segoe UI Semibold", 9))
-        self.pv_head.pack(fill="x", padx=12, pady=(10, 8))
-        self.pv_row = tk.Frame(card, bd=0)
-        self.pv_row.pack(fill="x", padx=12)
-        self.pv_img = tk.Canvas(self.pv_row, width=72, height=72, bd=0, highlightthickness=0)
-        self.pv_img.pack(side="left", anchor="n")
-        self.pv_col = tk.Frame(self.pv_row, bd=0)
-        self.pv_col.pack(side="left", fill="x", expand=True, padx=(10, 0))
-        self.pv_name = tk.Label(self.pv_col, anchor="w", justify="left", wraplength=214,
-                                font=("Segoe UI Semibold", 11))
-        self.pv_details = tk.Label(self.pv_col, anchor="w", justify="left", wraplength=214,
-                                   font=("Segoe UI", 10))
-        self.pv_state = tk.Label(self.pv_col, anchor="w", justify="left", wraplength=214,
-                                 font=("Segoe UI", 10))
-        self.pv_time = tk.Label(self.pv_col, anchor="w", font=("Segoe UI Semibold", 10))
-        self.pv_btns = tk.Frame(card, bd=0)
-        self.pv_btns.pack(fill="x", padx=12, pady=(10, 0))
-        self.pv_btn_labels = [tk.Label(self.pv_btns, width=30, pady=6, bd=0, font=("Segoe UI Semibold", 10))
-                              for _ in range(2)]
-        self.pv_warn = tk.Label(card, anchor="w", justify="left", wraplength=310,
-                                font=("Segoe UI", 8))
-        self.pv_hint = tk.Label(card, anchor="w", justify="left", wraplength=310,
-                                font=("Segoe UI", 8),
-                                text=T("Кнопки видят только другие люди: в своём профиле вы их не увидите."))
-        self.pv_hint.pack(fill="x", padx=12, pady=(10, 10))
-        self.cover_photo = None         # настоящая обложка игры (если нашли)
-        self.pv_t0 = time.time()
-        self.pv_start = self.pv_t0      # с какого момента считать время в предпросмотре
-        self.sent_start = {}            # prefix -> время старта, которое реально отправлено в Discord
-        self.asset_bytes = {}           # (id приложения, ключ) -> PNG из Discord (None = нет такой картинки)
-        self.asset_ids_cache = {}       # id приложения -> {ключ: id файла}
-        self.asset_pending = set()
-        self.asset_photos = {}
-        self.pv_timer = False
-        self.pv_prefix = ""
-        self._tick_preview()
-
-    def current_cfg(self) -> dict:
-        """Настройки так, как они сейчас в полях окна (ещё не обязательно сохранённые)."""
-        cfg = dict(self.cfg)
-        for key, var in self.vars.items():
-            cfg[key] = var.get().strip()
-        for key, var in self.bools.items():
-            cfg[key] = var.get()
-        if hasattr(self, "other_text"):
-            cfg["other_games"] = self.other_text.get("1.0", "end").strip()
-            cfg["other_ignore"] = self.ignore_text.get("1.0", "end").strip()
-        for key, default in (("party_current", 1), ("party_max", 4)):
-            try:
-                cfg[key] = int(self.vars[key].get())
-            except (ValueError, KeyError):
-                cfg[key] = default
-        if cfg.get("party_auto") and self.detected_party:
-            cfg["party_current"] = self.detected_party
-            cfg["party_max"] = max(cfg["party_max"], self.detected_party)
-        return cfg
-
-    @staticmethod
-    def _fmt_elapsed(sec: int) -> str:
-        h, rem = divmod(max(sec, 0), 3600)
-        m, s = divmod(rem, 60)
-        return "%d:%02d:%02d" % (h, m, s) if h else "%d:%02d" % (m, s)     # как в Discord
-
-    def _tick_preview(self) -> None:
-        if self.pv_timer:
-            self.pv_time.configure(text="\U0001F3AE " + self._fmt_elapsed(int(time.time() - self.pv_start)))
-        self.root.after(1000, self._tick_preview)
-
-    def refresh_preview(self) -> None:
-        if not hasattr(self, "pv_card"):
-            return
-        t = self.t
-        nb = getattr(self, "nb", None)
-        if nb is not None:
-            try:                                # на остальных вкладках оставляем прошлый профиль
-                self.pv_prefix = self.tab_prefix.get(nb.select(), self.pv_prefix)
-            except tk.TclError:
-                pass
-        if self.pv_prefix == "" and not self.bools["hd2_enabled"].get():
-            self.pv_prefix = "idle_"
-        prefix = self.pv_prefix
-        cfg = self.current_cfg()
-        ctx = None
-        sample = False
-        if prefix == "":
-            ctx = {"place": None, "missions": 0}
-            if self.detected_ctx and self.status_state[0]:
-                ctx["place"], ctx["missions"] = self.detected_ctx
-            elif cfg.get("place_auto") or cfg.get("mission_counter"):
-                ctx = {"place": "mission", "missions": 3}      # пример для показа
-                sample = True
-        if prefix == "other_":
-            sample = False
-            ctx = {"cover": self.detected_cover if self.detected_other else "",
-                   "game": self.detected_other
-                   or (parse_manual(cfg.get("other_games", "")) or {"": "Elden Ring"}).popitem()[1]}
-        self.pv_start = self.sent_start.get(prefix) or self.pv_t0   # то же время, что ушло в Discord
-        if prefix == "vrc_":
-            running = self.detected_other == "VRChat"
-            snap = self.detected_vrc if running else self.VRC_SAMPLE
-            sample = not running
-            if running and snap and cfg.get("vrc_world_image") and not is_hidden(cfg, snap):
-                info = vrcapi.client().cached(snap["world_id"])        # максимум игроков из аккаунта VRChat
-                if info:
-                    snap = dict(snap, capacity=info["capacity"], world_name=snap["world_name"] or info["name"])
-            args = vrchat_args(cfg, snap, int(self.pv_start), self.detected_cover if running else "",
-                               self.detected_platform if running else "Desktop")
-            if args.get("start") and snap is not None and snap.get("since"):
-                self.pv_start = args["start"]
-        else:
-            args = presence_args(cfg, prefix, int(self.pv_start), ctx)  # ровно то, что уйдёт в Discord
-        self.pv_head.configure(text=T("Играет в"))
-        name_text = args.get("name") or T("(имя вашего приложения)")
-
-        # цвета: карточка Discord всегда тёмная, независимо от темы программы
-        dc = self.DISCORD
-        for w in (self.pv_card, self.pv_spacer, self.pv_row, self.pv_col, self.pv_btns, self.pv_head,
-                  self.pv_name, self.pv_details, self.pv_state, self.pv_time, self.pv_warn, self.pv_hint,
-                  self.pv_img):
-            w.configure(bg=dc["card"])
-        self.pv_card.configure(highlightbackground=dc["line"], highlightcolor=dc["line"])
-        self.pv_head.configure(fg=dc["text"])
-        self.pv_name.configure(fg=dc["text"])
-        self.pv_details.configure(fg=dc["sub"])
-        self.pv_state.configure(fg=dc["sub"])
-        self.pv_time.configure(fg=dc["green"])
-        self.pv_warn.configure(fg=t["accent2"])
-        self.pv_hint.configure(fg=dc["sub"])
-
-        # картинки: настоящие из вашего приложения Discord (по ключу), у других игр ещё и обложка
-        c = self.pv_img
-        c.delete("all")
-        c.create_rectangle(0, 0, 72, 72, fill=dc["art"], outline=dc["line"])
-        cid = (cfg.get("client_id") or "").strip()
-        large = args.get("large_image") or ""
-        photo = None
-        if large.startswith("http"):
-            photo = self.cover_photo if prefix in ("other_", "vrc_") else None
-        elif large:
-            photo = self._asset_photo(cid, large, 72, False)
-        if photo is not None:
-            c.create_image(36, 36, image=photo)
-        elif large and self.icon48 is not None and not large.startswith("http"):
-            c.create_image(36, 36, image=self.icon48)      # пока картинка грузится или ключа нет в Discord
-        else:
-            c.create_text(36, 36, text=T("нет\nкартинки"), fill=dc["sub"], font=("Segoe UI", 8),
-                          justify="center")
-        small = args.get("small_image") or ""
-        if small:
-            c.create_oval(46, 46, 72, 72, fill=dc["card"], outline=dc["card"])
-            sp = self._asset_photo(cid, small, 22, True) if not small.startswith("http") else None
-            if sp is not None:
-                c.create_image(59, 59, image=sp)
-            else:
-                c.create_oval(48, 48, 70, 70, fill=t["accent"], outline=dc["card"])
-
-        # тексты
-        state = args.get("state") or ""
-        if args.get("party_size"):
-            state = (state + " " if state else "") + T("(%d из %d)") % tuple(args["party_size"])
-        self.pv_timer = "start" in args
-        for lbl in (self.pv_name, self.pv_details, self.pv_state, self.pv_time):
-            lbl.pack_forget()
-        for lbl, text in ((self.pv_name, name_text), (self.pv_details, args.get("details") or ""),
-                          (self.pv_state, state),
-                          (self.pv_time, "\U0001F3AE " + self._fmt_elapsed(int(time.time() - self.pv_start))
-                           if self.pv_timer else "")):
-            if text:
-                lbl.configure(text=text)
-                lbl.pack(fill="x")
-
-        # кнопки
-        for lbl in self.pv_btn_labels:
-            lbl.pack_forget()
-        for lbl, b in zip(self.pv_btn_labels, args.get("buttons", [])):
-            lbl.configure(text=b["label"], bg=dc["button"], fg=dc["text"])
-            lbl.pack(fill="x", pady=2)
-
-        # подсказки, почему что-то не покажется
-        notes = []
-        if prefix == "idle_" and not cfg.get("idle_enabled"):
-            notes.append(T("Профиль выключен: без игры статуса не будет."))
-        if sample and prefix == "vrc_":
-            notes.append(T("Пример: когда запустите VRChat, здесь будет ваш настоящий мир."))
-        elif sample:
-            notes.append(T("Здесь показан пример «в миссии, 3 миссии»: в игре всё определится по экрану."))
-        for i in (1, 2) if prefix != "vrc_" else ():
-            label, url = cfg.get("%sb%d_label" % (prefix, i)), cfg.get("%sb%d_url" % (prefix, i))
-            if bool(label) != bool(url):
-                notes.append(T("Кнопка %d не покажется: нужны и текст, и ссылка.") % i)
-            elif url and not url.startswith(("http://", "https://")):
-                notes.append(T("Кнопка %d: ссылка должна начинаться с http:// или https://.") % i)
-        if not cfg.get(prefix + "show_buttons") and any(
-                cfg.get("%sb%d_label" % (prefix, i)) and cfg.get("%sb%d_url" % (prefix, i))
-                for i in (1, 2)):
-            notes.append(T("Кнопки выключены галочкой «Показывать кнопки»."))
-        self.pv_warn.pack_forget()
-        if notes:
-            self.pv_warn.configure(text="\n".join(notes))
-            self.pv_warn.pack(fill="x", padx=12, pady=(6, 0), before=self.pv_hint)
-
-    VRC_SAMPLE = {"world_id": "wrld_sample", "instance_id": "12345~region(eu)", "world_name": "The Black Cat",
-                  "type": "Public", "number": "12345", "region": "EU", "public": True, "players": 12,
-                  "since": None}
-
-    DISCORD = {"card": "#1e1f22", "line": "#2e2f34", "text": "#f2f3f5", "sub": "#b5bac1",
-               "green": "#23a559", "button": "#4e5058", "art": "#2b2d31"}
-
     PLACE_NAMES = {"ship": "Корабль", "mission": "Миссия"}
 
     def refresh_status(self) -> None:
@@ -1126,231 +503,11 @@ class App:
                                  fg=t["ok"] if parts else t["muted"])
         self.game_lbl.configure(text=T("● Игра запущена") if game else T("● Игра не запущена"),
                                 fg=t["ok"] if game else t["muted"])
-        self.discord_lbl.configure(text=T("● Discord подключён") if discord else T("● Discord не подключён"),
-                                   fg=t["ok"] if discord else t["muted"])
-
-    # ----- иконка программы -----
-    def show_custom_dialog(self) -> None:
-        """Окно «Кастомизация»: тема, картинка персонажа, иконка программы."""
-        if self.custom_win is not None:
-            try:
-                self.custom_win.lift()
-                self.custom_win.focus_force()
-                return
-            except tk.TclError:
-                self.custom_win = None
-        win = tk.Toplevel(self.root)
-        self.custom_win = win
-        win.title(T("Кастомизация"))
-        win.configure(bg=self.t["bg"])
-        win.resizable(False, False)
-        win.transient(self.root)
-        pad = {"padx": 8, "pady": 5}
-        f = ttk.Frame(win, padding=14)
-        f.grid()
-
-        ttk.Label(f, text=T("Тема")).grid(row=0, column=0, sticky="w", **pad)
-        self.theme_box = ttk.Combobox(f, state="readonly", width=24,
-                                      values=[T(t["name"]) for t in THEMES.values()])
-        self.theme_box.set(T(self.t["name"]))
-        self.theme_box.grid(row=0, column=1, sticky="w", **pad)
-        self.theme_box.bind("<<ComboboxSelected>>", self._on_theme_selected)
-
-        nb = ttk.LabelFrame(f, text=T("Название"), padding=(10, 8))
-        nb.grid(row=1, column=0, columnspan=2, sticky="ew", padx=8, pady=(6, 4))
-        ttk.Label(nb, text=T("Заголовок")).grid(row=0, column=0, sticky="w", padx=(0, 10), pady=3)
-        ttk.Entry(nb, textvariable=self.vars["app_title"], width=30).grid(row=0, column=1, sticky="w")
-        ttk.Label(nb, text=T("Подпись")).grid(row=1, column=0, sticky="w", padx=(0, 10), pady=3)
-        ttk.Entry(nb, textvariable=self.vars["app_subtitle"], width=30).grid(row=1, column=1, sticky="w")
-        ttk.Button(nb, text=T("Сбросить"), command=self.reset_titles).grid(row=0, column=2, rowspan=2, padx=(12, 0))
-        ttk.Label(nb, style="Hint.TLabel", justify="left", wraplength=340,
-                  text=T("Видно в шапке окна, в заголовке окна и в подсказке значка трея. "
-                         "Пусто = стандартное. Не влияет на то, что видят в Discord.")).grid(
-            row=2, column=0, columnspan=3, sticky="w", pady=(6, 0))
-
-        if HAVE_PIL:
-            ttk.Label(f, text=T("Персонаж")).grid(row=2, column=0, sticky="w", **pad)
-            cb = ttk.Frame(f)
-            cb.grid(row=2, column=1, sticky="w", **pad)
-            ttk.Button(cb, text=T("Выбрать картинку…"), command=self.choose_character).pack(side="left")
-            ttk.Button(cb, text=T("Убрать"), command=self.remove_character).pack(side="left", padx=6)
-
-            box = ttk.LabelFrame(f, text=T("Иконка программы"), padding=(10, 8))
-            box.grid(row=3, column=0, columnspan=2, sticky="ew", padx=8, pady=(10, 4))
-            self.icon_prev = tk.Label(box, image=self.app64, bd=0, bg=self.t["entry"], width=76, height=76)
-            self.icon_prev.grid(row=0, column=0, rowspan=2, padx=(0, 14))
-            ttk.Button(box, text=T("Выбрать…"), command=self.choose_app_icon).grid(row=0, column=1, sticky="ew")
-            ttk.Button(box, text=T("Сбросить"), command=self.reset_app_icon).grid(
-                row=1, column=1, sticky="ew", pady=(6, 0))
-            ttk.Label(box, justify="left", style="Hint.TLabel", wraplength=300,
-                      text=T("Значок окна, трея и ярлыка в меню Пуск. "
-                             "Файл hd2_rpc.exe в Проводнике свою иконку не меняет: она вшита при сборке.")).grid(
-                row=2, column=0, columnspan=2, sticky="w", pady=(8, 0))
-        mb = ttk.LabelFrame(f, text=T("Режимы"), padding=(10, 8))
-        mb.grid(row=4, column=0, columnspan=2, sticky="ew", padx=8, pady=(6, 4))
-        ttk.Checkbutton(mb, text=T("Вкладка и режим Helldivers 2"), variable=self.bools["hd2_enabled"]).grid(
-            row=0, column=0, sticky="w")
-        ttk.Label(mb, style="Hint.TLabel", justify="left", wraplength=340,
-                  text=T("Выключено: вкладки «Helldivers 2» и «Экран» скрыты, игру программа не отслеживает. "
-                         "Остальное (VRChat, другие игры, «Без игры») работает как раньше. "
-                         "Не забудьте «Сохранить».")).grid(row=1, column=0, sticky="w", pady=(6, 0))
-        ttk.Button(f, text=T("Закрыть"), command=win.destroy).grid(row=5, column=0, columnspan=2, sticky="e", **pad)
-
-        def closed(event) -> None:
-            if event.widget is win:
-                self.custom_win = self.theme_box = self.icon_prev = None
-        win.bind("<Destroy>", closed)
-        win.update_idletasks()
-        win.geometry("+%d+%d" % (self.root.winfo_rootx() + 80, self.root.winfo_rooty() + 90))
-
-    def _load_app_icons(self) -> None:
-        """Готовит значки окна: свой (если выбран) или стандартный."""
-        custom = appicon.load_custom()
-        try:
-            if custom is not None:
-                self.app48 = tk.PhotoImage(data=base64.b64encode(appicon.to_png_bytes(custom, 48)))
-                self.app64 = tk.PhotoImage(data=base64.b64encode(appicon.to_png_bytes(custom, 64)))
-                self.app128 = tk.PhotoImage(data=base64.b64encode(appicon.to_png_bytes(custom, 128)))
-            else:
-                self.app48, self.app128 = self.icon48, self.icon128
-                self.app64 = self.icon48
-        except (tk.TclError, OSError):
-            self.app48, self.app128, self.app64 = self.icon48, self.icon128, self.icon48
-
-    def window_title(self) -> str:
-        title = self.vars["app_title"].get().strip() or DEFAULT_HEADER[0]
-        sub = self.vars["app_subtitle"].get().strip() or DEFAULT_HEADER[1]
-        return "%s - %s" % (title, sub)
-
-    def apply_titles(self) -> None:
-        """Название в шапке, в заголовке окна и в подсказке значка трея."""
-        title = self.vars["app_title"].get().strip() or DEFAULT_HEADER[0]
-        sub = self.vars["app_subtitle"].get().strip() or DEFAULT_HEADER[1]
-        self.header_title.configure(text=title)
-        self.header_sub.configure(text=sub)
-        self.root.title(self.window_title())
-        if self.tray is not None:
-            try:
-                self.tray.title = self.window_title()
-            except Exception:
-                pass
-
-    def reset_titles(self) -> None:
-        self.vars["app_title"].set("")
-        self.vars["app_subtitle"].set("")
-
-    def apply_app_icon(self) -> None:
-        self._load_app_icons()
-        if self.app128 is not None:
-            try:
-                self.root.iconphoto(True, self.app128)
-            except tk.TclError:
-                pass
-        if self.header_icon is not None and self.app48 is not None:
-            self.header_icon.configure(image=self.app48)
-        if self.icon_prev is not None and self.app64 is not None:
-            self.icon_prev.configure(image=self.app64)
-        if self.tray is not None:
-            try:
-                self.tray.icon = tray_image()
-            except Exception:
-                pass
-
-    def _refresh_shortcut(self) -> None:
-        """Если ярлык в меню Пуск уже есть, пересоздаём его с новой иконкой (в фоне)."""
-        if not (getattr(sys, "frozen", False) and self.cfg.get("start_menu")):
-            return
-        icon = appicon.ico_path() if appicon.has_custom() else ""
-        threading.Thread(target=create_shortcut, args=(sys.executable,),
-                         kwargs={"icon": icon}, daemon=True).start()
-
-    def choose_app_icon(self) -> None:
-        path = filedialog.askopenfilename(
-            title=T("Иконка программы"),
-            filetypes=[(T("Изображения"), "*.png *.jpg *.jpeg *.webp *.bmp *.gif *.ico"), (T("Все файлы"), "*.*")])
-        if not path:
-            return
-        try:
-            appicon.set_custom(path)
-        except Exception as e:
-            messagebox.showerror(APP_TITLE, T("Не удалось открыть картинку:\n%s") % e)
-            return
-        self.apply_app_icon()
-        self._refresh_shortcut()
-        self.log(T("Иконка программы обновлена"))
-
-    def reset_app_icon(self) -> None:
-        appicon.clear_custom()
-        self.apply_app_icon()
-        self._refresh_shortcut()
-        self.log(T("Иконка программы сброшена"))
-
-    # ----- картинка персонажа -----
-    def _char_limits(self):
-        """Сколько места можно отдать картинке персонажа: окно растёт вместе с ней, но не выходит за экран."""
-        self.root.update_idletasks()
-        sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
-        rest_w = self.main.winfo_reqwidth() + self.side.winfo_reqwidth() + 24     # окно без картинки + рамки
-        max_w = max(min(CHAR_MAX_W, sw - rest_w - 40), 160)
-        max_h = max(sh - 90 - self.header.winfo_reqheight() - 4 - 30, 200)
-        return max_w, max_h
-
-    def load_character(self) -> None:
-        try:
-            if HAVE_PIL:
-                im = Image.open(character_path()).convert("RGBA")
-                mw, mh = self._char_limits()
-                k = min(mw / im.width, mh / im.height)       # вписываем по ширине и высоте (и растягиваем маленькую)
-                im = im.resize((max(1, round(im.width * k)), max(1, round(im.height * k))), Image.LANCZOS)
-                buf = io.BytesIO()
-                im.save(buf, "PNG")
-                self.char_img = tk.PhotoImage(data=base64.b64encode(buf.getvalue()))
-            else:
-                self.char_img = tk.PhotoImage(file=character_path())
-            self.char_lbl.configure(image=self.char_img)
-            self.char_lbl.pack(padx=(14, 0), pady=10)
-            self.left.grid()
-        except (tk.TclError, OSError):
-            self.char_img = None
-            self.char_lbl.pack_forget()
-            self.left.grid_remove()        # пустая колонка не должна занимать место
-
-    def _refit_window(self) -> None:
-        """Окно подстраивается под размер картинки."""
-        x, y = self.root.winfo_x(), self.root.winfo_y()
-        self.log_frame.grid()
-        self.root.geometry("")
-        self._place_window()
-        self.root.update_idletasks()
-        w, h = self.root.winfo_reqwidth(), self.root.winfo_reqheight()
-        x = min(max(x, 0), max(self.root.winfo_screenwidth() - w, 0))     # окно остаётся на месте, если помещается
-        y = min(max(y, 0), max(self.root.winfo_screenheight() - h - 60, 0))
-        self.root.geometry("+%d+%d" % (x, y))
-
-    def choose_character(self) -> None:
-        path = filedialog.askopenfilename(
-            title=T("Картинка персонажа"),
-            filetypes=[(T("Изображения"), "*.png *.jpg *.jpeg *.webp *.bmp *.gif"), (T("Все файлы"), "*.*")])
-        if not path:
-            return
-        try:
-            im = Image.open(path).convert("RGBA")
-            im.thumbnail(CHAR_STORE, Image.LANCZOS)
-            im.save(character_path(), "PNG")
-        except Exception as e:
-            messagebox.showerror(APP_TITLE, T("Не удалось открыть картинку:\n%s") % e)
-            return
-        self.load_character()
-        self._refit_window()
-        self.log(T("Картинка персонажа обновлена"))
-
-    def remove_character(self) -> None:
-        try:
-            os.remove(character_path())
-        except OSError:
-            pass
-        self.load_character()
-        self._refit_window()
+        if self.cfg.get("status_hidden"):
+            self.discord_lbl.configure(text=T("● Статус скрыт"), fg=t["accent2"])
+        else:
+            self.discord_lbl.configure(text=T("● Discord подключён") if discord else T("● Discord не подключён"),
+                                       fg=t["ok"] if discord else t["muted"])
 
     # ----- журнал и события -----
     def _log_to_file(self, line: str) -> None:
@@ -1398,6 +555,9 @@ class App:
                 elif ev[0] == "sent":
                     self.sent_start[{"game": "", "idle": "idle_", "other": "other_", "vrchat": "vrc_"}[ev[1]]] = ev[2]
                     self.refresh_preview()
+                elif ev[0] == "autoscan":
+                    self._auto_scanning = False
+                    self.autoswitch_apply(ev[1])
                 elif ev[0] == "vrcauth":
                     self._on_vrc_auth(ev[1])
                 elif ev[0] == "vrchat":
@@ -1514,9 +674,11 @@ class App:
             elif k in self.bools and k in cfg:
                 self.bools[k].set(bool(cfg[k]))
 
-    def switch_profile(self, name: str) -> None:
+    def switch_profile(self, name: str, auto: bool = False) -> None:
         if name not in self.cfg.get("profiles", {}):
             return
+        if not auto:
+            self.cfg["auto_base"] = ""          # ручной выбор: автопереключение возвращать уже нечего
         cfg = apply_profile(self.cfg, name)
         self._apply_cfg_to_fields(cfg, PROFILE_KEYS)
         try:
@@ -1627,193 +789,6 @@ class App:
 
         self.root.after(2000, finish)
 
-    # ----- установка -----
-    def _maybe_install_prompt(self) -> None:
-        mode = prompt_mode(self.cfg, getattr(sys, "frozen", False) or bool(os.environ.get("HD2_RPC_FORCE_INSTALL")),
-                           self.config_existed)
-        if mode:
-            self.show_install_dialog(mode)
-
-    def show_install_dialog(self, mode: str) -> None:
-        win = tk.Toplevel(self.root)
-        win.title(T("Установка"))
-        win.configure(bg=self.t["bg"])
-        win.transient(self.root)
-        win.resizable(False, False)
-        body = ttk.Frame(win, padding=14)
-        body.pack(fill="both", expand=True)
-        path_var = tk.StringVar(value=default_install_dir())
-        menu_var = tk.BooleanVar(value=True)
-        if mode == "first":
-            ttk.Label(body, text=T("Куда поставить программу?"), style="Title.TLabel").pack(anchor="w")
-            ttk.Label(body, style="Sub.TLabel", wraplength=420, justify="left",
-                      text=T("Настройки хранятся отдельно и не потеряются. Программу можно запускать и без установки.")
-                      ).pack(anchor="w", pady=(2, 8))
-            row = ttk.Frame(body)
-            row.pack(fill="x")
-            ttk.Entry(row, textvariable=path_var, width=48).pack(side="left", fill="x", expand=True)
-
-            def browse() -> None:
-                d = filedialog.askdirectory(parent=win, initialdir=path_var.get() if os.path.isdir(path_var.get())
-                                            else os.path.expanduser("~"))
-                if d:
-                    path_var.set(os.path.join(d.replace("/", os.sep), APP_FOLDER)
-                                 if os.path.basename(d).lower() != APP_FOLDER.lower() else d.replace("/", os.sep))
-
-            ttk.Button(row, text=T("Обзор…"), command=browse).pack(side="left", padx=(8, 0))
-        else:
-            ttk.Label(body, text=T("Программа обновлена"), style="Title.TLabel").pack(anchor="w")
-            ttk.Label(body, style="Sub.TLabel", wraplength=420, justify="left",
-                      text=T("Она останется там, где лежит сейчас. Добавить её в меню Пуск?")).pack(anchor="w", pady=(2, 8))
-        ttk.Checkbutton(body, text=T("Добавить в меню Пуск"), variable=menu_var).pack(anchor="w", pady=(10, 0))
-        bar = ttk.Frame(body)
-        bar.pack(fill="x", pady=(14, 0))
-
-        def go(install: bool) -> None:
-            win.destroy()
-            if install:
-                self.do_install(mode, path_var.get() if mode == "first" else "", menu_var.get())
-            else:
-                self.cfg["install_choice"] = "portable"
-                self.cfg["start_menu"] = False
-                save_config(self.cfg)
-
-        ttk.Button(bar, text=T("Установить") if mode == "first" else T("Готово"), style="Accent.TButton",
-                   command=lambda: go(True)).pack(side="left")
-        ttk.Button(bar, text=T("Не устанавливать") if mode == "first" else T("Не нужно"),
-                   command=lambda: go(False)).pack(side="left", padx=8)
-        win.update_idletasks()
-        win.geometry("+%d+%d" % (self.root.winfo_rootx() + 60, self.root.winfo_rooty() + 80))
-        win.grab_set()
-
-    def do_install(self, mode: str, dest_dir: str, start_menu: bool, cur: str = "") -> bool:
-        """Копирует exe в выбранную папку (первый запуск), делает ярлык; если переехали, запускает копию."""
-        cur = cur or sys.executable
-        target, moved = cur, False
-        try:
-            if mode == "first" and dest_dir.strip():
-                target = copy_program(cur, dest_dir)
-                moved = not same_path(target, cur)
-        except OSError as e:
-            messagebox.showerror(APP_TITLE, T("Не удалось скопировать программу: %s") % e)
-            return False
-        menu_ok = create_shortcut(target, icon=appicon.ico_path() if appicon.has_custom() else "") if start_menu else False
-        if start_menu and not menu_ok:
-            messagebox.showwarning(APP_TITLE, T("Не удалось создать ярлык в меню Пуск."))
-        self.cfg["install_choice"] = "installed" if mode == "first" else "portable"
-        self.cfg["start_menu"] = bool(menu_ok)
-        save_config(self.cfg)
-        if moved:
-            launch_after_exit(target)
-            messagebox.showinfo(APP_TITLE, T("Программа установлена: %s\nСейчас она запустится из новой папки. "
-                                           "Скачанный файл можно удалить.") % target)
-            self.quit()
-        else:
-            self.log(T("Установка: ярлык в меню Пуск создан") if menu_ok else T("Установка: готово"))
-        return True
-
-    # ----- обновления -----
-    def check_updates(self, manual: bool = False) -> None:
-        url = (self.cfg.get("update_url") or "").strip() or UPDATE_SOURCE
-        if not url:
-            if manual:
-                self.log(T("Проверка обновлений: ссылка не задана (вкладка «Программа»)"))
-            return
-
-        def work() -> None:
-            try:
-                self.events.put(("update", manual, fetch_update_info(url), None))
-            except Exception as e:
-                self.events.put(("update", manual, None, str(e)))
-
-        threading.Thread(target=work, daemon=True).start()
-
-    def _on_update_result(self, manual, info, err) -> None:
-        if err:
-            if manual:
-                self.log(T("Проверка обновлений: ошибка: %s") % err)
-            return
-        if is_newer(info["version"]):
-            note = (" " + info["notes"]) if info["notes"] else ""
-            text = T("Доступна новая версия %s (у вас %s).%s") % (info["version"], APP_VERSION, note)
-            self.log(text + ((" " + info["url"]) if info["url"] else ""))
-            if self.tray is not None:
-                try:
-                    self.tray.notify(text, T("Новая версия"))
-                except Exception:
-                    pass
-            if info.get("download") and can_self_update():
-                if self.cfg.get("update_auto") or (
-                        manual and messagebox.askyesno(APP_TITLE, text + "\n\n" + T(
-                            "Скачать и установить сейчас? Программа перезапустится."))):
-                    self.install_update(info["download"])
-            elif manual and info["url"] and messagebox.askyesno(
-                    APP_TITLE, text + "\n\n" + T("Открыть страницу загрузки?")):
-                import webbrowser
-                webbrowser.open(info["url"])
-        elif manual:
-            self.log(T("У вас последняя версия (%s)") % APP_VERSION)
-
-    def install_update(self, url: str) -> None:
-        """Качает новый exe рядом с текущим; когда готово, программа закроется и bat-файл подменит exe."""
-        cur = sys.executable
-        new = os.path.join(os.path.dirname(cur), "hd2_rpc.update.exe")
-        self.log(T("Скачиваю обновление..."))
-
-        def work() -> None:
-            try:
-                download_exe(url, new)
-                self.events.put(("update_ready", new, cur, None))
-            except Exception as e:
-                self.events.put(("update_ready", new, cur, str(e)))
-
-        threading.Thread(target=work, daemon=True).start()
-
-    def _on_update_ready(self, new, cur, err) -> None:
-        if err:
-            self.log(T("Не удалось скачать обновление: %s") % err)
-            return
-        try:
-            schedule_replace(new, cur)
-        except OSError as e:
-            self.log(T("Не удалось установить обновление: %s") % e)
-            return
-        self.log(T("Обновление скачано, перезапускаю программу"))
-        self.quit()
-
-    def show_steam_dialog(self) -> None:
-        line = 'cmd /c start "" %s & %%command%%' % launch_command("--hidden")
-        win = tk.Toplevel(self.root)
-        win.title(T("Запуск вместе с игрой"))
-        win.configure(bg=self.t["bg"])
-        win.resizable(False, False)
-        win.transient(self.root)
-        frame = ttk.Frame(win, padding=12)
-        frame.grid()
-        steps = (
-            T("Windows не умеет сам запускать программу при старте игры, но это умеет Steam.\n"
-            "1. Скопируйте строку ниже кнопкой «Скопировать».\n"
-            "2. В Steam: Библиотека → Helldivers 2 → правый клик → Свойства →\n"
-            "    Общие → Параметры запуска. Вставьте строку туда.\n"
-            "3. Теперь при запуске игры из Steam программа стартует сама (свёрнутой в трей).\n\n"
-            "Если вы переместите exe в другую папку, откройте это окно снова и вставьте\n"
-            "новую строку. Если игра перестала запускаться, очистите поле параметров запуска.")
-        )
-        ttk.Label(frame, text=steps, justify="left").grid(row=0, column=0, sticky="w")
-        var = tk.StringVar(value=line)
-        ttk.Entry(frame, textvariable=var, width=80, state="readonly").grid(
-            row=1, column=0, sticky="ew", pady=8)
-
-        def copy() -> None:
-            self.root.clipboard_clear()
-            self.root.clipboard_append(line)
-            self.log(T("Параметр запуска скопирован в буфер обмена"))
-
-        row = ttk.Frame(frame)
-        row.grid(row=2, column=0, sticky="w")
-        ttk.Button(row, text=T("Скопировать"), command=copy, style="Accent.TButton").pack(side="left")
-        ttk.Button(row, text=T("Закрыть"), command=win.destroy).pack(side="left", padx=8)
-
     def on_close(self) -> None:
         if self.tray is not None:
             self.root.withdraw()
@@ -1861,6 +836,9 @@ class App:
                 toggle(T("Показывать кнопки"), "show_buttons"),
                 toggle(T("Показывать группу"), "party_enabled"),
                 pystray.Menu.SEPARATOR,
+                pystray.MenuItem(T("Скрыть статус"), on_ui(self.toggle_hidden),
+                                 checked=lambda item: bool(self.cfg.get("status_hidden"))),
+                pystray.Menu.SEPARATOR,
                 pystray.MenuItem(T("Выход"), on_ui(self.quit)),
             )
             self.tray = pystray.Icon(APP_NAME, tray_image(), self.window_title(), menu)
@@ -1870,4 +848,3 @@ class App:
 
     def run(self) -> None:
         self.root.mainloop()
-

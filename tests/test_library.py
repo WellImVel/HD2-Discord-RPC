@@ -57,5 +57,97 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(library.exe_for({"name": "x", "dir": os.path.join(self.tmp, "nope")}), "")
 
 
+class UnityAndProcessTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+
+    def test_unity_build_name_from_app_info(self):
+        exe = os.path.join(self.tmp, "Cool Game", "CoolGame.exe")
+        write(exe, size=100)
+        write(os.path.join(self.tmp, "Cool Game", "CoolGame_Data", "app.info"), "Some Studio\nCool Game: Reborn\n")
+        self.assertEqual(library.unity_product_name(exe), "Cool Game: Reborn")
+        it = library.item_from_exe(exe)
+        self.assertEqual((it["name"], it["source"], it["exe"]), ("Cool Game: Reborn", "Unity", "coolgame.exe"))
+
+    def test_plain_exe_gets_pretty_name(self):
+        exe = os.path.join(self.tmp, "x", "my_tool-64.exe")
+        write(exe, size=10)
+        it = library.item_from_exe(exe)
+        self.assertEqual((it["name"], it["source"]), ("My Tool 64", "file"))
+        self.assertEqual(library.pretty_name("Blender.exe"), "Blender")
+
+    def test_unity_project_folder(self):
+        proj = os.path.join(self.tmp, "MyProj")
+        write(os.path.join(proj, "ProjectSettings", "ProjectSettings.asset"),
+              "PlayerSettings:\n  companyName: DefaultCompany\n  productName: Space Mining 3000\n  bar: 1\n")
+        items = library.items_from_folder(proj)
+        self.assertEqual([(i["name"], i["source"], i["exe"]) for i in items],
+                         [("Space Mining 3000", "Unity", "unity.exe")])
+
+    def test_game_folder_gives_largest_exes(self):
+        write(os.path.join(self.tmp, "g", "game.exe"), size=900)
+        write(os.path.join(self.tmp, "g", "UnityCrashHandler64.exe"), size=9000)
+        items = library.items_from_folder(os.path.join(self.tmp, "g"))
+        self.assertEqual([i["exe"] for i in items], ["game.exe"])
+
+    def test_unity_editor_title(self):
+        self.assertEqual(library.unity_title_project(
+            "My Project - SampleScene - Windows, Mac, Linux - Unity 2022.3.10f1 <DX11>"), "My Project")
+        self.assertEqual(library.unity_title_project("Untitled - Notepad"), "")
+
+    def test_hub_projects_tolerant(self):
+        proj = os.path.join(self.tmp, "P1")
+        write(os.path.join(proj, "ProjectSettings", "ProjectSettings.asset"), "  productName: From Asset\n")
+        hub = os.path.join(self.tmp, "projects-v1.json")
+        write(hub, json.dumps({"schema_version": "v1", "data": {
+            proj: {"title": "Hub Title", "path": proj},
+            "x": {"path": os.path.join(self.tmp, "P2")}, "bad": {"title": "no path"}}}))
+        names = [p["name"] for p in library.unity_hub_projects(hub)]
+        self.assertEqual(names, ["Hub Title", "P2"])
+        write(os.path.join(self.tmp, "broken.json"), "{oops")
+        self.assertEqual(library.unity_hub_projects(os.path.join(self.tmp, "broken.json")), [])
+        self.assertEqual(library.unity_hub_projects(os.path.join(self.tmp, "none.json")), [])
+
+    def test_known_short_names(self):
+        for exe, name in (("mspaint.exe", "Paint"), ("Blender.exe", "Blender"), ("paintdotnet.exe", "Paint.NET"),
+                          ("gimp-2.10.exe", "GIMP"), ("krita.exe", "Krita"), ("unity.exe", "Unity")):
+            self.assertEqual(library.pretty_name(exe), name)
+        self.assertEqual(library.short_name("random.exe"), "")
+
+    def test_unity_title_edge_cases(self):
+        t = "FemBeast - FEMBEAST - Windows, Mac, Linux - Unity 2022.3.22f1* <DX11>"
+        self.assertEqual(library.unity_title_project(t), "FemBeast")
+        self.assertEqual(library.unity_title_project(
+            "Dash - Board - Level 1 - Windows, Mac, Linux - Unity 6 (6000.0.23f1) <DX11>"), "Dash - Board")
+        self.assertEqual(library.unity_title_project("Proj - Windows, Mac, Linux - Unity 2021.3.1f1"), "Proj")
+
+    def test_refine_name_follows_window_title(self):
+        t1 = "FemBeast - Main - Windows, Mac, Linux - Unity 2022.3.22f1* <DX11>"
+        t2 = "Other - Main - Windows, Mac, Linux - Unity 2022.3.22f1 <DX11>"
+        self.assertEqual(library.refine_name("Unity.exe", "Старое", 7, {7: t1}), "FemBeast")
+        self.assertEqual(library.refine_name("Unity.exe", "Старое", 7, {7: t2}), "Other")
+        self.assertEqual(library.refine_name("Unity.exe", "Старое", 7, {}), "Старое")       # нет окна: прежнее
+        self.assertEqual(library.refine_name("blender.exe", "Blender", 7, {7: t1}), "Blender")
+
+    def test_running_apps_only_windowed_by_default(self):
+        import psutil
+        me = psutil.Process()
+        titles = {me.pid: "x"}
+        apps = library.running_apps(titles={os.getpid() + 999999: "nope"})
+        self.assertEqual(apps, [])                               # нет окон -> пусто
+        everything = library.running_apps(all_procs=True, titles={})
+        self.assertTrue(everything)                              # все процессы вне папки Windows
+        self.assertTrue(all(a["running"] and a["exe"] for a in everything))
+        self.assertNotIn(me.name().lower(), {a["exe"] for a in library.running_apps(titles=titles)})  # саму себя не показываем
+
+    def test_list_programs_includes_hub_and_dedupes(self):
+        hub = os.path.join(self.tmp, "p.json")
+        write(hub, json.dumps([{"title": "Space Mining 3000", "path": os.path.join(self.tmp, "SM")}]))
+        items = library.list_programs(steam_root="", epic_dir=self.tmp, titles={}, hub_path=hub)
+        hit = [i for i in items if i["name"] == "Space Mining 3000"]
+        self.assertEqual(len(hit), 1)
+        self.assertEqual((hit[0]["source"], library.exe_for(hit[0])), ("Unity", "unity.exe"))
+
+
 if __name__ == "__main__":
     unittest.main()

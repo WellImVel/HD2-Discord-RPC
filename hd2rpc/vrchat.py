@@ -10,6 +10,7 @@ import time
 import psutil
 
 from .i18n import T
+from .media import usable_url
 
 PROCESS_NAME = "vrchat.exe"
 STEAMVR_PROCESSES = {"vrserver.exe", "vrcompositor.exe"}
@@ -21,6 +22,7 @@ _TAG = r"\[(?:Behaviour|RoomManager|NetworkManager)\] "
 _JOINING = re.compile(_TAG + r"Joining (wrld_[0-9a-fA-F-]+):(\S+)")
 _ROOM_NAME = re.compile(_TAG + r"(?:Entering Room|Joining or Creating Room): (.+?)\s*$")
 _PLAYER = re.compile(_TAG + r"OnPlayer(Joined|Left) (.+?)(?: \((usr_[0-9a-fA-F-]+)\))?\s*$")
+_VIDEO = re.compile(r"\[Video Playback\] (?:Attempting to resolve|Resolving) URL '(.+?)'\s*$")
 _LEFT_ROOM = re.compile(_TAG + r"OnPlayerLeftRoom\s*$")
 
 
@@ -71,6 +73,8 @@ class VRChatTracker:
         self.players = set()
         self.since = None
         self.in_world = False
+        self.media_url = ""             # последняя ссылка, которую загрузил видеоплеер мира
+        self.media_ts = None
         self._name_ts = None            # когда в логе встретилось название мира (оно может идти раньше «Joining»)
 
     def newest_log(self):
@@ -141,6 +145,11 @@ class VRChatTracker:
             self._name_ts = ts
             self.in_world = True
             return
+        if "[Video Playback]" in line:
+            m = _VIDEO.search(line)
+            if m and self.in_world and usable_url(m.group(1)):
+                self.media_url, self.media_ts = m.group(1), ts or int(time.time())
+            return
         if _LEFT_ROOM.search(line):
             self._reset_world()
             return
@@ -159,7 +168,8 @@ class VRChatTracker:
         inst = parse_instance(self.instance_id)
         return {"world_id": self.world_id, "instance_id": self.instance_id, "world_name": self.world_name,
                 "type": inst["type"], "number": inst["number"], "region": inst["region"],
-                "public": inst["public"], "players": max(len(self.players), 1), "since": self.since}
+                "public": inst["public"], "players": max(len(self.players), 1), "since": self.since,
+                "media_url": self.media_url, "media_ts": self.media_ts}
 
 
 def find_vrchat():
@@ -226,6 +236,19 @@ def vrchat_args(cfg: dict, snap, start: int, cover: str = "", platform: str = ""
     if img:
         args["large_image"] = img
         args["large_text"] = world or "VRChat"
+    media = (snap or {}).get("media")
+    if media and cfg.get("vrc_media") and not hide:
+        # плеер в мире что-то играет: «Смотрит» / «Слушает», название ролика, обложка ролика (если есть)
+        args["activity_type"] = "listening" if media.get("kind") == "listen" else "watching"
+        args["details"] = media.get("title") or media.get("host") or args["details"]
+        args["state"] = " · ".join(x for x in (world, args.get("state")) if x)
+        if media.get("thumb") and not (cfg.get("vrc_large_image") or "").strip():
+            if img:
+                args["small_image"], args["small_text"] = img, world or "VRChat"
+            args["large_image"] = media["thumb"]
+            args["large_text"] = " — ".join(x for x in (media.get("title"), media.get("author")) if x)[:128]
+        if not args["state"]:
+            args.pop("state")
     if cfg.get("vrc_timer"):
         args["start"] = int((snap or {}).get("since") or start)
     if snap and cfg.get("vrc_join_button") and snap["public"]:

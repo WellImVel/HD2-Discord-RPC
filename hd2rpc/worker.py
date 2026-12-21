@@ -11,8 +11,10 @@ from .detect import PartyDetector
 from .games import find_other_game, load_known, parse_ignore, parse_manual
 from .i18n import T
 from .ipc import install_pipe_fallback, pipe_numbers
-from .presence import presence_args
+from .presence import presence_args, rpc_kwargs
 from . import vrcapi
+from .library import refine_name
+from .media import media_for
 from .vrchat import VRChatTracker, detect_platform, find_vrchat, is_hidden, vrchat_args
 
 def connect_discord(cid):
@@ -164,6 +166,10 @@ class Worker(threading.Thread):
                         if other_hit is not None:
                             oproc, other_name = other_hit
                             try:
+                                try:
+                                    other_name = refine_name(oproc.name(), other_name, oproc.pid)
+                                except Exception:
+                                    pass            # название по заголовку окна необязательно: остаётся прежнее
                                 if not oproc.is_running():
                                     raise psutil.Error
                                 start = int(oproc.create_time())
@@ -217,6 +223,14 @@ class Worker(threading.Thread):
                         except psutil.Error:
                             start = int(detected_at)
                 in_game = proc is not None
+
+                if mode is not None and cfg.get("status_hidden"):
+                    if rpc is not None:                       # пользователь скрыл статус: убираем и ждём
+                        disconnect()
+                        self.log(T("Статус скрыт"))
+                    self.status(in_game, False)
+                    self.stop_event.wait(CHECK_INTERVAL)
+                    continue
 
                 if mode is None:
                     disconnect()
@@ -296,6 +310,10 @@ class Worker(threading.Thread):
                     if info:
                         vrc_view = dict(vrc_snap, capacity=info["capacity"],
                                         world_name=vrc_snap["world_name"] or info["name"])
+                    if vrc_view and cfg.get("vrc_media") and not is_hidden(cfg, vrc_view):
+                        media = media_for(vrc_view)
+                        if media:
+                            vrc_view = dict(vrc_view, media=media)
                     img = (info or {}).get("thumb") or steam
                     ctx = {"cover": img}
                     if (img, steam) != last_cover_key:
@@ -357,10 +375,11 @@ class Worker(threading.Thread):
                             or now - last_update >= PRESENCE_REFRESH:
                         try:
                             try:
-                                rpc.update(**args)
+                                rpc.update(**rpc_kwargs(args))
                             except TypeError:       # старая pypresence без параметра name
                                 args.pop("name", None)
-                                rpc.update(**args)
+                                args.pop("activity_type", None)
+                                rpc.update(**rpc_kwargs(args))
                                 self.log(T("Старая версия pypresence: название игры не меняется. "
                                          "Обновите: pip install -U pypresence"))
                             last_sig, last_update = sig, now
