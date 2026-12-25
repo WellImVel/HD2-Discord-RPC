@@ -136,6 +136,7 @@ class InstallMixin:
         """Качает новый exe рядом с текущим; когда готово, программа закроется и bat-файл подменит exe."""
         cur = sys.executable
         new = os.path.join(os.path.dirname(cur), "hd2_rpc.update.exe")
+        self.pending_update = info
         self.log(T("Скачиваю обновление..."))
 
         def work() -> None:
@@ -154,8 +155,20 @@ class InstallMixin:
         if err:
             self.log(T("Не удалось скачать обновление: %s") % err)
             return
+        info = getattr(self, "pending_update", None) or {}
         try:
-            schedule_replace(new, cur)
+            backup_config()                         # копия настроек на случай, если что-то пойдёт не так
+        except OSError as e:
+            self.log(T("Не удалось сделать копию настроек: %s") % e)
+        if info.get("version"):
+            self.cfg["whatsnew"] = {"version": info["version"], "notes": info.get("body") or info.get("notes") or "",
+                                    "url": info.get("url") or ""}
+            try:
+                save_config(self.cfg)
+            except OSError:
+                pass
+        try:
+            schedule_replace(new, cur, info.get("version", ""))
         except OSError as e:
             self.log(T("Не удалось установить обновление: %s") % e)
             return

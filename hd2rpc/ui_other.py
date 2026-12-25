@@ -93,6 +93,8 @@ class OtherTabMixin:
                   text=T("Unity: собранные игры берут название из папки «…_Data», а проекты и окно редактора "
                          "идут как unity.exe с названием проекта (для всех окон Unity действует одно название)."
                          )).grid(row=3, column=0, columnspan=3, sticky="w", pady=(4, 0))
+        empty = ttk.Label(top, style="Warn.TLabel", wraplength=600, justify="left")
+        empty.grid(row=4, column=0, columnspan=3, sticky="w")
         labels = {"window": T("Окно"), "process": T("Процесс"), "file": T("Файл")}
         shown, extra, items = {}, [], []
 
@@ -120,6 +122,9 @@ class OtherTabMixin:
                 shown[iid] = it
                 if any(it is s for s in select):
                     tv.selection_add(iid)
+            empty.configure(text=T("Проекты Unity не найдены. Откройте проект в редакторе (он появится в «Запущенные сейчас») "
+                                   "или нажмите «Папка игры или проекта…» и выберите папку проекта или папку, где проекты лежат.")
+                            if want == ("Unity",) and not shown else "")
             if select:
                 sel = tv.selection()
                 if sel:
@@ -174,17 +179,21 @@ class OtherTabMixin:
         box = self.ignore_text if kind == "ignore" else self.other_text
         have = {ln.strip().lower() for ln in box.get("1.0", "end").splitlines()}
         lines = []
-        if kind != "ignore" and sum(1 for it in chosen if exe_for(it) == "unity.exe") > 1:
-            self.log(T("Для редактора Unity действует одно название: последнее из выбранных"))
         for it in chosen:
             if kind == "ignore":
-                line = it["name"]
+                # и название, и exe: названия в каталоге Discord пишутся иначе, чем в Steam
+                for extra in ([it["name"], exe_for(it)] if exe_for(it) else [it["name"]]):
+                    if extra.lower() not in have:
+                        lines.append(extra)
+                        have.add(extra.lower())
+                continue
             else:
                 exe = exe_for(it)
                 if not exe:
                     self.log(T("Не нашёл exe для «%s», впишите вручную") % it["name"])
                     continue
-                line = "%s = %s" % (exe, it["name"])
+                # редактор Unity: название проекта берётся из заголовка окна и меняется вместе с проектом
+                line = "unity.exe = *" if exe == "unity.exe" else "%s = %s" % (exe, it["name"])
             if line.lower() not in have:
                 lines.append(line)
                 have.add(line.lower())
@@ -193,6 +202,7 @@ class OtherTabMixin:
             box.delete("1.0", "end")
             box.insert("1.0", (text + "\n" if text else "") + "\n".join(lines))
             self.refresh_preview()
+            self.save()             # выбранное должно сработать сразу, без отдельного нажатия «Сохранить»
 
     def _asset_photo(self, cid: str, key: str, size: int, circle: bool):
         """Картинка по ключу из приложения Discord для предпросмотра (грузится в фоне, пока None)."""

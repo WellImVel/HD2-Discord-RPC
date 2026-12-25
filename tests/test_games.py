@@ -43,6 +43,17 @@ class ParseTests(unittest.TestCase):
         m = games.parse_manual("EldenRing.exe = Elden Ring  # comment\n\nbad line\nC:\\x\\Doom.EXE=DOOM")
         self.assertEqual(m, {"eldenring.exe": "Elden Ring", "doom.exe": "DOOM"})
 
+    def test_manual_auto_name(self):
+        m = games.parse_manual("unity.exe = *\nBlender.exe\nnot an exe\nC:\\p\\mspaint.exe  # Paint")
+        self.assertEqual(m, {"unity.exe": "*", "blender.exe": "*", "mspaint.exe": "*"})
+
+    def test_ignore_ignores_spaces_and_exe(self):
+        ign = games.parse_ignore("OVR Advanced Settings\novradvancedsettings.exe")
+        self.assertTrue(games.is_ignored("x.exe", "OVR AdvancedSettings", ign))      # название без пробелов
+        self.assertTrue(games.is_ignored("ovradvancedsettings.exe", "Что-то иное", ign))
+        self.assertTrue(games.is_ignored("OVRAdvancedSettings.exe", "Что-то иное", games.parse_ignore("OVR Advanced Settings")))
+        self.assertFalse(games.is_ignored("game.exe", "Elden Ring", ign))
+
     def test_detectable(self):
         idx = games.parse_detectable(CATALOG)
         self.assertIn("eldenring.exe", idx)

@@ -22,6 +22,7 @@ _TAG = r"\[(?:Behaviour|RoomManager|NetworkManager)\] "
 _JOINING = re.compile(_TAG + r"Joining (wrld_[0-9a-fA-F-]+):(\S+)")
 _ROOM_NAME = re.compile(_TAG + r"(?:Entering Room|Joining or Creating Room): (.+?)\s*$")
 _PLAYER = re.compile(_TAG + r"OnPlayer(Joined|Left) (.+?)(?: \((usr_[0-9a-fA-F-]+)\))?\s*$")
+_VIDEO_ERROR = re.compile(r"\[Video Playback\].*\b(?:error|failed|unable to|could not|couldn't)\b", re.I)
 _VIDEO = re.compile(r"\[Video Playback\] (?:Attempting to resolve|Resolving) URL '(.+?)'\s*$")
 _LEFT_ROOM = re.compile(_TAG + r"OnPlayerLeftRoom\s*$")
 
@@ -78,20 +79,32 @@ class VRChatTracker:
         self._name_ts = None            # когда в логе встретилось название мира (оно может идти раньше «Joining»)
 
     def newest_log(self):
-        try:
-            names = [n for n in os.listdir(self.dir) if n.startswith("output_log_") and n.endswith(".txt")]
-        except OSError:
-            return None
+        """Самый свежий лог из выбранной папки и стандартной. Стандартная смотрится всегда: в поле часто
+        указывают папку кэша VRChat, а логи при переносе кэша остаются в LocalLow."""
         best, best_t = None, -1.0
-        for n in names:
-            p = os.path.join(self.dir, n)
+        for folder in dict.fromkeys((self.dir, default_log_dir())):
             try:
-                mt = os.path.getmtime(p)
+                names = os.listdir(folder)
             except OSError:
                 continue
-            if mt > best_t:
-                best, best_t = p, mt
+            for n in names:
+                if not (n.startswith("output_log_") and n.endswith(".txt")):
+                    continue
+                p = os.path.join(folder, n)
+                try:
+                    mt = os.path.getmtime(p)
+                except OSError:
+                    continue
+                if mt > best_t:
+                    best, best_t = p, mt
         return best
+
+    def log_state(self) -> str:
+        """"none": лог не найден; "other": читается не из выбранной папки; "ok"."""
+        if self.path is None:
+            return "none"
+        same = os.path.normcase(os.path.abspath(os.path.dirname(self.path))) == os.path.normcase(os.path.abspath(self.dir))
+        return "ok" if same else "other"
 
     def poll(self) -> None:
         """Дочитывает новые строки лога. Новый файл (перезапуск VRChat) начинает всё заново."""
@@ -149,6 +162,8 @@ class VRChatTracker:
             m = _VIDEO.search(line)
             if m and self.in_world and usable_url(m.group(1)):
                 self.media_url, self.media_ts = m.group(1), ts or int(time.time())
+            elif not m and self.media_url and _VIDEO_ERROR.search(line):
+                self.media_url, self.media_ts = "", None            # ролик не загрузился: показывать нечего
             return
         if _LEFT_ROOM.search(line):
             self._reset_world()
@@ -251,6 +266,11 @@ def vrchat_args(cfg: dict, snap, start: int, cover: str = "", platform: str = ""
             args.pop("state")
     if cfg.get("vrc_timer"):
         args["start"] = int((snap or {}).get("since") or start)
+    if media and cfg.get("vrc_media") and not hide and cfg.get("vrc_media_progress", True) \
+            and media.get("duration") and media.get("started"):
+        # полоса прогресса ролика вместо времени в мире (длительность известна, начало взято из лога)
+        args["start"] = int(media["started"])
+        args["end"] = int(media["started"]) + int(media["duration"])
     if snap and cfg.get("vrc_join_button") and snap["public"]:
         args["buttons"] = [{"label": T("Присоединиться")[:32], "url": join_url(snap)}]
     for k in ("details", "state"):

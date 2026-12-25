@@ -60,6 +60,8 @@ if errorlevel 1 (
     pause
     exit /b 1
 )
+rem windnd lets you drop a profile file into the window. Optional: the program works without it.
+%PY% -m pip install windnd >nul 2>&1
 
 echo.
 echo [3/3] Building exe...

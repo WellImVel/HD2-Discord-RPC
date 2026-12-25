@@ -5,7 +5,7 @@ import os
 import sys
 from .i18n import T, set_language
 
-APP_VERSION = "2.3.3"
+APP_VERSION = "2.5.0"
 UPDATE_SOURCE = "WellImVel/HD2-Discord-RPC"      # GitHub-репозиторий, откуда берутся обновления
 APP_NAME = "hd2_rpc"
 APP_TITLE = "Helldivers 2 - Discord Rich Presence"
@@ -25,7 +25,10 @@ PARTY_RECHECK = 5          # если замер отличается от пр�
 OTHER_SCAN_EVERY = 5         # как часто искать другие игры, сек
 EXIT_AFTER_CHECKS = 3       # сколько проверок подряд игры нет, прежде чем выйти вместе с ней
 
+SCHEMA_VERSION = 2          # номер схемы файла настроек: растёт, когда ключи переименовываются или меняют смысл
+
 DEFAULTS = {
+    "schema": SCHEMA_VERSION,
     "client_id": "",
 
     # --- профиль «в игре» ---
@@ -92,11 +95,12 @@ DEFAULTS = {
     "start_minimized": False,
     "exit_with_game": False,
     "theme": "gold",
-    "ui_lang": "auto",              # язык окна: auto / ru / en
+    "ui_lang": "auto",              # язык окна: auto / ru / en / uk
     "update_url": "",               # необязательно: свой источник вместо UPDATE_SOURCE (owner/repo или ссылка)
     "app_title": "",                # своё название в шапке окна ("" = Helldivers 2)
     "app_subtitle": "",             # своя подпись под ним ("" = Discord Rich Presence)
     "status_hidden": False,         # статус временно скрыт из Discord (кнопка в трее и в окне)
+    "preview_mode": "card",         # предпросмотр: card (карточка), list (список друзей), self (как у вас)
     "hd2_enabled": True,            # вкладка и режим Helldivers 2 (выключено: вкладка скрыта, игра не отслеживается)
     "vrc_enabled": True,            # VRChat: мир, тип инстанса и игроки в Discord (по логу игры)
     "vrc_name_status": True,        # «Играет в <название мира>»
@@ -108,6 +112,7 @@ DEFAULTS = {
     "vrc_cover": True,              # обложка VRChat из Steam вместо картинки мира
     "vrc_world_image": True,        # картинка и максимум игроков мира (работает только после входа в VRChat)
     "vrc_media": False,             # «Смотрит» / «Слушает»: что играет в видеоплеере мира (по логу и публичному oEmbed)
+    "vrc_media_progress": True,     # полоса прогресса ролика (если известна длительность; сейчас только YouTube)
     "vrc_large_image": "",          # свой ключ или ссылка картинки
     "vrc_log_dir": "",              # папка логов, если не стандартная
     "install_choice": "",           # "" = ещё не спрашивали, "installed" / "portable"
@@ -120,16 +125,18 @@ DEFAULTS = {
     "active_profile": "",
     # свои тексты для отдельных игр во вкладке «Другие игры»: {"название игры": {"details": ..., ...}}
     "other_game_texts": {},
-    # правила автопереключения профиля: [{"kind": "time"|"exe", "value": "22:00-06:00"|"game.exe", "profile": "..."}]
+    # правила автопереключения: [{"kind": "time"|"exe", "value": "22:00-06:00"|"game.exe", "profile": "..." или "__hide__", "days": "1-5" или ""}]
     "auto_rules": [],
+    "whatsnew": {},                 # заметки о версии, которые покажутся после обновления: {"version", "notes", "url"}
     "auto_base": "",                # профиль, выбранный вручную, пока работает автопереключение
+    "auto_hide": False,             # статус скрыт правилом автопереключения (само снимается, когда правило не подходит)
     "wizard_done": False,           # мастер первого запуска уже показан
 }
 
 # что входит в профиль: всё про вид статуса, но не программа, не ID и не тема
 NOT_IN_PROFILE = {"other_enabled", "other_known", "other_auto", "other_cover", "other_games", "other_ignore", "other_details", "other_state", "other_large_image", "other_large_text", "other_show_timer", "client_id", "autostart", "start_minimized", "exit_with_game", "theme", "ui_lang", "update_url", "update_check", "update_auto", "install_choice", "start_menu", "app_title", "app_subtitle",
                   "party_interval", "profiles", "active_profile"}
-NOT_IN_PROFILE |= {k for k in DEFAULTS if k.startswith("vrc_")} | {"hd2_enabled", "status_hidden", "other_game_texts", "auto_rules", "auto_base", "wizard_done"}
+NOT_IN_PROFILE |= {k for k in DEFAULTS if k.startswith("vrc_")} | {"schema", "hd2_enabled", "status_hidden", "auto_hide", "preview_mode", "other_game_texts", "auto_rules", "auto_base", "wizard_done", "whatsnew"}
 PROFILE_KEYS = [k for k in DEFAULTS if k not in NOT_IN_PROFILE]
 DEFAULT_PROFILE = "Основной"
 QUIET_PROFILE = "Тихий"
@@ -144,21 +151,71 @@ def config_path() -> str:
     return os.path.join(folder, "config.json")
 
 
+def _m1_renamed_keys(data: dict) -> None:
+    """Версия 0 -> 1: так назывались настройки кнопки в самых первых версиях."""
+    for old_key, new_key in (("button_label", "b1_label"), ("button_url", "b1_url"),
+                             ("show_button", "show_buttons")):
+        if old_key in data and new_key not in data:
+            data[new_key] = data[old_key]
+
+
+def _m2_rules(data: dict) -> None:
+    """Версия 1 -> 2: у правил автопереключения появились дни недели. Старые правила работают каждый день."""
+    rules = data.get("auto_rules")
+    if isinstance(rules, list):
+        data["auto_rules"] = [dict(r, days=str(r.get("days") or "")) for r in rules if isinstance(r, dict)]
+
+
+MIGRATIONS = {1: _m1_renamed_keys, 2: _m2_rules}      # номер схемы, к которой приводит шаг -> функция шага
+
+
+def migrate(data: dict) -> dict:
+    """Приводит настройки из файла к текущей схеме, не трогая исходный словарь. Файл новее программы
+    (схема больше известной) читается как есть: лишние ключи отбросятся, известные сохранятся."""
+    data = dict(data)
+    try:
+        version = int(data.get("schema", 0))
+    except (TypeError, ValueError, OverflowError):
+        version = 0
+    for target in sorted(MIGRATIONS):
+        if version < target:
+            MIGRATIONS[target](data)
+            version = target
+    data["schema"] = max(version, SCHEMA_VERSION)
+    return data
+
+
+def _set_aside_broken_config(path: str) -> None:
+    """Файл настроек не читается (повреждён или записан не как JSON): откладываем его в config.json.bad, чтобы
+    следующее сохранение не затёрло то, что ещё можно спасти вручную."""
+    try:
+        os.replace(path, path + ".bad")
+    except OSError:
+        pass
+
+
 def load_config() -> dict:
     cfg = dict(DEFAULTS)
+    file_schema = 0
+    path = config_path()
     try:
-        with open(config_path(), "r", encoding="utf-8") as f:
+        with open(path, "r", encoding="utf-8-sig") as f:         # utf-8-sig: Блокнот и PowerShell добавляют BOM
             data = json.load(f)
         if isinstance(data, dict):
-            for old_key, new_key in (("button_label", "b1_label"), ("button_url", "b1_url"),
-                                     ("show_button", "show_buttons")):
-                if old_key in data and new_key not in data:     # настройки из прошлых версий
-                    data[new_key] = data[old_key]
+            data = migrate(data)
+            file_schema = data["schema"] if isinstance(data.get("schema"), int) else 0
             for key in DEFAULTS:
                 if key in data and isinstance(data[key], type(DEFAULTS[key])):
                     cfg[key] = data[key]
-    except (OSError, ValueError):
+        else:
+            _set_aside_broken_config(path)
+    except FileNotFoundError:
         pass
+    except OSError:
+        pass
+    except Exception:                                           # ValueError, RecursionError, OverflowError...
+        _set_aside_broken_config(path)
+    cfg["schema"] = max(SCHEMA_VERSION, file_schema)            # файл от более новой версии не «понижаем»
     set_language(cfg.get("ui_lang", "auto"))
     ensure_profiles(cfg)
     return cfg
@@ -193,8 +250,17 @@ def apply_profile(cfg: dict, name: str) -> dict:
 
 
 def save_config(cfg: dict) -> None:
-    with open(config_path(), "w", encoding="utf-8") as f:
+    """Пишет во временный файл и подменяет им настоящий: если программа упадёт посередине, старый файл цел."""
+    path = config_path()
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
         json.dump(cfg, f, ensure_ascii=False, indent=2)
+        f.flush()
+        try:
+            os.fsync(f.fileno())            # иначе при отключении питания NTFS может оставить пустой файл
+        except OSError:
+            pass
+    os.replace(tmp, path)
 
 
 # ---------------- Автозагрузка ----------------
@@ -233,8 +299,9 @@ def set_autostart(enabled: bool) -> None:
 
 
 def already_running() -> bool:
-    ctypes.windll.kernel32.CreateMutexW(None, False, f"Local\\{APP_NAME}_mutex")
-    return ctypes.windll.kernel32.GetLastError() == 183  # ERROR_ALREADY_EXISTS
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)     # GetLastError через обычный windll можно потерять между вызовами
+    kernel32.CreateMutexW(None, False, f"Local\\{APP_NAME}_mutex")
+    return ctypes.get_last_error() == 183  # ERROR_ALREADY_EXISTS
 
 
 def describe_error(e: Exception) -> str:

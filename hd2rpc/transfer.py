@@ -48,15 +48,18 @@ def load_profile_file(path: str) -> dict:
         raise ValueError("файл не читается: это не JSON") from None
 
 
-def log_report(cfg: dict, log_text: str) -> str:
-    """Текст для отправки разработчику: версия, система, настройки (без профилей и секретов) и журнал."""
+def log_report(cfg: dict, log_text: str, crash_text: str = "") -> str:
+    """Текст для отправки разработчику: версия, система, настройки (без профилей и секретов), ошибки и журнал."""
     safe = {k: v for k, v in cfg.items()
             if k != "profiles" and not any(h in k.lower() for h in SECRET_HINTS)}
     head = ["HD2 Rich Presence %s" % APP_VERSION,
             "Python %s, %s" % (platform.python_version(), platform.platform()),
             "frozen: %s" % bool(getattr(sys, "frozen", False)),
             "config: %s" % config_path(), "", "--- settings ---",
-            json.dumps(safe, ensure_ascii=False, indent=1, sort_keys=True), "", "--- log ---"]
+            json.dumps(safe, ensure_ascii=False, indent=1, sort_keys=True), ""]
+    if crash_text.strip():
+        head += ["--- errors (crash.log) ---", crash_text.rstrip(), ""]
+    head.append("--- log ---")
     return "\n".join(head) + "\n" + log_text
 
 

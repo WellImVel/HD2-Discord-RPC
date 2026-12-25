@@ -10,11 +10,12 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
 
-from .config import APP_VERSION, child_env
+from .config import APP_VERSION, child_env, config_path
 
 MIN_EXE_SIZE = 1024 * 1024          # настоящий exe заметно больше мегабайта
 MAX_EXE_SIZE = 300 * 1024 * 1024
@@ -84,7 +85,8 @@ def fetch_update_info(source, timeout=6.0):
     if not str(obj.get("version") or "").strip():
         raise ValueError("в файле нет номера версии")
     return {"version": str(obj["version"]).strip()[:30], "url": _https_or_empty(obj.get("url")),
-            "notes": str(obj.get("notes") or "").strip()[:300], "download": download,
+            "notes": str(obj.get("notes") or "").strip()[:300], "body": str(obj.get("notes") or "").strip()[:4000],
+            "download": download,
             "sha256": sha256 if _HEX64.fullmatch(sha256 or "") else "", "sha256_url": sha_url}
 
 
@@ -140,31 +142,108 @@ def download_exe(url: str, dest: str, min_size: int = MIN_EXE_SIZE, timeout: flo
                 pass
 
 
-def build_swap_script(new_path: str, cur_path: str, tries: int = 60) -> str:
-    """Bat-файл: ждёт, пока работающая программа закроется, подменяет exe и запускает его снова."""
-    return (
-        "@echo off\r\n"
-        "set PYINSTALLER_RESET_ENVIRONMENT=1\r\n"
-        "set /a n=0\r\n"
-        ":wait\r\n"
-        "set /a n+=1\r\n"
-        "if %%n%% gtr %(tries)d goto giveup\r\n"
-        "ping 127.0.0.1 -n 2 >nul\r\n"
-        'move /y "%(new)s" "%(cur)s" >nul 2>&1\r\n'
-        "if errorlevel 1 goto wait\r\n"
-        'start "" "%(cur)s" --minimized\r\n'
-        "goto end\r\n"
-        ":giveup\r\n"
-        ":end\r\n"
-        '(goto) 2>nul & del "%%~f0"\r\n'
-    ) % {"new": new_path, "cur": cur_path, "tries": tries}
+def clean_notes(text: str, limit: int = 4000) -> str:
+    """Заметки релиза из Markdown GitHub в простой текст для окна «Что нового»."""
+    out = []
+    for line in str(text or "").replace("\r\n", "\n").split("\n"):
+        line = re.sub(r"^\s{0,3}#{1,6}\s*", "", line)                  # заголовки
+        line = re.sub(r"^\s*[-*+]\s+", "• ", line)                     # маркеры списков
+        line = re.sub(r"!\[[^\]]*\]\([^)]*\)", "", line)               # картинки
+        line = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", line)          # [текст](ссылка) -> текст
+        line = re.sub(r"(\*\*|__|`)", "", line)                        # жирный и код
+        out.append(line.rstrip())
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(out)).strip()[:limit]
 
 
-def schedule_replace(new_path: str, cur_path: str) -> None:
-    """Запускает bat-файл замены; после этого программа должна сразу закрыться."""
+def config_dir() -> str:
+    return os.path.dirname(config_path())
+
+
+def flag_paths():
+    """(флаг «новая версия запустилась», флаг «обновление откатилось») в папке настроек."""
+    return os.path.join(config_dir(), "update_ok.flag"), os.path.join(config_dir(), "update_failed.flag")
+
+
+def mark_started() -> None:
+    """Новая версия сообщает bat-файлу обновления, что дошла до работающего окна (иначе он вернёт старую)."""
+    try:
+        with open(flag_paths()[0], "w", encoding="utf-8") as f:
+            f.write(APP_VERSION)
+    except OSError:
+        pass
+
+
+def take_failed_update() -> str:
+    """Версия, до которой не удалось обновиться (bat-файл откатил exe), или "". Флаг при этом удаляется."""
+    path = flag_paths()[1]
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            version = f.read().strip()[:30] or "?"
+        os.remove(path)
+        return version
+    except OSError:
+        return ""
+
+
+def backup_config(keep: int = 3):
+    """Копия настроек перед обновлением: config.backup-<версия>.json, хранятся последние keep штук."""
+    src = config_path()
+    if not os.path.isfile(src):
+        return None
+    dst = os.path.join(os.path.dirname(src), "config.backup-%s.json" % APP_VERSION)
+    shutil.copy2(src, dst)
+    old = sorted((os.path.join(os.path.dirname(src), n) for n in os.listdir(os.path.dirname(src))
+                  if n.startswith("config.backup-") and n.endswith(".json")), key=os.path.getmtime, reverse=True)
+    for path in old[keep:]:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+    return dst
+
+
+def build_swap_script(new_path: str, cur_path: str, tries: int = 60, ok_flag: str = "", fail_flag: str = "",
+                      version: str = "", wait_ok: int = 60) -> str:
+    """Bat-файл: ждёт, пока работающая программа закроется, подменяет exe и запускает его снова.
+    С ok_flag ещё и откат: перед заменой делается копия старого exe; если новая версия за wait_ok секунд не создала
+    ok_flag (то есть не запустилась), она закрывается, старый exe возвращается на место, а в fail_flag пишется версия."""
+    rollback = bool(ok_flag and fail_flag)
+    bak = cur_path + ".bak"
+    lines = ["@echo off", "set PYINSTALLER_RESET_ENVIRONMENT=1"]
+    if rollback:
+        lines.append('copy /y "@CUR@" "@BAK@" >nul 2>&1')
+    lines += ["set /a n=0", ":wait", "set /a n+=1", "if %n% gtr @TRIES@ goto giveup", "ping 127.0.0.1 -n 2 >nul",
+              'move /y "@NEW@" "@CUR@" >nul 2>&1', "if errorlevel 1 goto wait"]
+    if rollback:
+        lines += ['del "@OK@" >nul 2>&1', 'start "" "@CUR@" --minimized', "set /a m=0", ":check",
+                  'if exist "@OK@" goto good', "set /a m+=1", "if %m% gtr @WAITOK@ goto bad",
+                  "ping 127.0.0.1 -n 2 >nul", "goto check",
+                  ":good", 'del "@BAK@" >nul 2>&1', "goto end",
+                  ":bad", 'taskkill /f /im "@EXE@" >nul 2>&1', "ping 127.0.0.1 -n 4 >nul",
+                  '>"@FAIL@" echo @VERSION@', "set /a r=0",
+                  ":restore", "set /a r+=1", "if %r% gtr 20 goto end",
+                  'move /y "@BAK@" "@CUR@" >nul 2>&1', "if errorlevel 1 goto restorewait",
+                  'start "" "@CUR@" --minimized', "goto end",
+                  ":restorewait", "ping 127.0.0.1 -n 2 >nul", "goto restore",
+                  ":giveup", 'del "@BAK@" >nul 2>&1']
+    else:
+        lines += ['start "" "@CUR@" --minimized', "goto end", ":giveup"]
+    lines += [":end", '(goto) 2>nul & del "%~f0"']
+    text = "\r\n".join(lines) + "\r\n"
+    for key, value in (("@NEW@", new_path), ("@CUR@", cur_path), ("@BAK@", bak), ("@OK@", ok_flag),
+                       ("@FAIL@", fail_flag), ("@EXE@", os.path.basename(cur_path.replace("\\", "/"))),
+                       ("@VERSION@", re.sub(r"[^\w.+-]", "", version) or "unknown"),
+                       ("@TRIES@", str(tries)), ("@WAITOK@", str(wait_ok))):
+        text = text.replace(key, value)
+    return text
+
+
+def schedule_replace(new_path: str, cur_path: str, version: str = "") -> None:
+    """Запускает bat-файл замены (с откатом, если новая версия не запустится); после этого программа должна закрыться."""
+    ok_flag, fail_flag = flag_paths()
     fd, script = tempfile.mkstemp(suffix=".bat", prefix="hd2_rpc_update_")
     with os.fdopen(fd, "w", encoding="mbcs" if sys.platform == "win32" else "utf-8", newline="") as f:
-        f.write(build_swap_script(new_path, cur_path))
+        f.write(build_swap_script(new_path, cur_path, ok_flag=ok_flag, fail_flag=fail_flag, version=version))
     flags = 0
     if sys.platform == "win32":
         flags = subprocess.CREATE_NO_WINDOW | subprocess.DETACHED_PROCESS

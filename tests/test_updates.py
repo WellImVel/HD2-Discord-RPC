@@ -5,6 +5,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import _path  # noqa: F401
 import os
+import re
 import tempfile
 
 from hd2rpc import updates
@@ -118,6 +119,74 @@ class UpdateTests(unittest.TestCase):
         self.assertIn("goto wait", txt)
         self.assertIn("PYINSTALLER_RESET_ENVIRONMENT=1", txt)
         self.assertFalse(updates.can_self_update())                     # из исходников само-обновления нет
+
+
+    def test_swap_script_rollback(self):
+        txt = build_swap_script(r"C:\app\new.exe", r"C:\app\hd2_rpc.exe", ok_flag=r"C:\d\ok.flag",
+                                fail_flag=r"C:\d\fail.flag", version="v2.4.1")
+        lines = txt.split("\r\n")
+        self.assertEqual(lines[2], 'copy /y "C:\\app\\hd2_rpc.exe" "C:\\app\\hd2_rpc.exe.bak" >nul 2>&1')   # резерв до замены
+        self.assertLess(txt.index("copy /y"), txt.index("move /y"))
+        self.assertIn('if exist "C:\\d\\ok.flag" goto good', txt)
+        self.assertIn('taskkill /f /im "hd2_rpc.exe"', txt)
+        self.assertIn('move /y "C:\\app\\hd2_rpc.exe.bak" "C:\\app\\hd2_rpc.exe"', txt)       # откат
+        self.assertIn('>"C:\\d\\fail.flag" echo v2.4.1', txt)                                    # перенаправление в начале
+        labels = {ln for ln in lines if ln.startswith(":")}
+        for goto in re.findall(r"goto (\w+)", txt):
+            self.assertTrue(goto == "end" and ":end" in labels or ":" + goto in labels, goto)      # все переходы ведут куда-то
+        old = build_swap_script("n", "c")                                  # без флагов: прежнее поведение, без отката
+        self.assertNotIn("taskkill", old)
+        self.assertNotIn(".bak", old)
+
+    def test_clean_notes(self):
+        txt = updates.clean_notes("## Новое\n- **Мастер** запуска [сайт](http://x)\n* `код` ![i](u.png)\n\n\n\nКонец")
+        self.assertEqual(txt, "Новое\n• Мастер запуска сайт\n• код\n\nКонец")
+        self.assertEqual(updates.clean_notes(None), "")
+        self.assertLessEqual(len(updates.clean_notes("я" * 9000)), 4000)
+
+    def test_backup_config_keeps_last_three(self):
+        import tempfile
+        from hd2rpc import config
+        d = tempfile.mkdtemp()
+        old = os.environ.get("APPDATA")
+        os.environ["APPDATA"] = d
+        try:
+            self.assertIsNone(updates.backup_config())                      # настроек ещё нет
+            with open(config.config_path(), "w", encoding="utf-8") as f:
+                f.write('{"client_id": "1"}')
+            for i, ver in enumerate(("2.0.0", "2.0.1", "2.0.2", "2.0.3")):
+                config_ver = config.APP_VERSION
+                updates.APP_VERSION = ver
+                path = updates.backup_config()
+                os.utime(path, (1000 + i, 1000 + i))
+            updates.APP_VERSION = config_ver
+            names = sorted(n for n in os.listdir(os.path.join(d, config.APP_NAME)) if n.startswith("config.backup-"))
+            self.assertEqual(names, ["config.backup-2.0.1.json", "config.backup-2.0.2.json", "config.backup-2.0.3.json"])
+            self.assertEqual(open(os.path.join(d, config.APP_NAME, names[0]), encoding="utf-8").read(), '{"client_id": "1"}')
+        finally:
+            if old is None:
+                os.environ.pop("APPDATA", None)
+            else:
+                os.environ["APPDATA"] = old
+
+    def test_flags(self):
+        import tempfile
+        d = tempfile.mkdtemp()
+        old = os.environ.get("APPDATA")
+        os.environ["APPDATA"] = d
+        try:
+            self.assertEqual(updates.take_failed_update(), "")
+            updates.mark_started()
+            self.assertTrue(os.path.isfile(updates.flag_paths()[0]))
+            with open(updates.flag_paths()[1], "w", encoding="utf-8") as f:
+                f.write("2.9.9\n")
+            self.assertEqual(updates.take_failed_update(), "2.9.9")
+            self.assertEqual(updates.take_failed_update(), "")              # флаг одноразовый
+        finally:
+            if old is None:
+                os.environ.pop("APPDATA", None)
+            else:
+                os.environ["APPDATA"] = old
 
     def test_errors(self):
         for url in (self.base + "/empty", self.base + "/nope", "file:///etc/passwd", "ftp://x"):

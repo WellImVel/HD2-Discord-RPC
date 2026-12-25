@@ -22,11 +22,13 @@ from .i18n import T, set_language
 from .worker import Worker, find_game
 from .presence import presence_args
 from .transfer import export_profile, load_profile_file, log_report, read_log_file
+from .crash import read_crash
 from . import vrcapi
 from .media import media_for
 from .vrchat import default_log_dir, is_hidden, vrchat_args
 from .detect import PartyDetector, bring_game_to_front
-from .updates import can_self_update, download_exe, expected_sha256, fetch_update_info, is_newer, schedule_replace
+from .updates import (backup_config, can_self_update, download_exe, expected_sha256, fetch_update_info, is_newer,
+                      schedule_replace)
 
 TEXT_FIELDS = [
     ("name", "Название («Играет в …»)"),

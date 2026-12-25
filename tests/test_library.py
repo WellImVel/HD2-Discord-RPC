@@ -129,6 +129,41 @@ class UnityAndProcessTests(unittest.TestCase):
         self.assertEqual(library.refine_name("Unity.exe", "Старое", 7, {}), "Старое")       # нет окна: прежнее
         self.assertEqual(library.refine_name("blender.exe", "Blender", 7, {7: t1}), "Blender")
 
+    def test_auto_name(self):
+        t = {5: "FemBeast - Main - Windows, Mac, Linux - Unity 2022.3.22f1* <DX11>"}
+        self.assertEqual(library.auto_name("Unity.exe", "", 5, t), "FemBeast")
+        self.assertEqual(library.auto_name("unity.exe", "", 5, {}), "Unity")
+        self.assertEqual(library.auto_name("mspaint.exe"), "Paint")
+        self.assertEqual(library.auto_name("my_tool.exe", "/нет/такого"), "My Tool")
+        self.assertEqual(library.file_description("/нет/такого"), "")
+
+    def test_find_unity_projects_and_parent_folder(self):
+        for name in ("A", "B"):
+            write(os.path.join(self.tmp, "Projects", name, "ProjectSettings", "ProjectSettings.asset"),
+                  "  productName: Proj %s\n" % name)
+            os.makedirs(os.path.join(self.tmp, "Projects", name, "Assets"), exist_ok=True)
+        os.makedirs(os.path.join(self.tmp, "Projects", "NotUnity"))
+        found = library.find_unity_projects([os.path.join(self.tmp, "Projects")])
+        self.assertEqual([os.path.basename(p) for p in found], ["A", "B"])
+        items = library.items_from_folder(os.path.join(self.tmp, "Projects"))        # папка с проектами
+        self.assertEqual(sorted(i["name"] for i in items), ["Proj A", "Proj B"])
+        self.assertTrue(all(i["exe"] == "unity.exe" for i in items))
+        # проект без ProjectSettings.asset, но с Assets и ProjectSettings
+        bare = os.path.join(self.tmp, "Bare")
+        os.makedirs(os.path.join(bare, "Assets")); os.makedirs(os.path.join(bare, "ProjectSettings"))
+        self.assertEqual(library.items_from_folder(bare)[0]["name"], "Bare")
+
+    def test_unity_projects_merge_sources(self):
+        proj = os.path.join(self.tmp, "Docs", "Same")
+        write(os.path.join(proj, "ProjectSettings", "ProjectSettings.asset"), "  productName: Same Name\n")
+        hub = os.path.join(self.tmp, "hub.json")
+        write(hub, json.dumps([{"title": "Same Name", "path": proj}]))
+        items = library.unity_projects(hub, roots=[os.path.join(self.tmp, "Docs")])
+        self.assertEqual(len(items), 1)                         # один проект из двух источников
+
+    def test_registry_reader_is_safe_off_windows(self):
+        self.assertIsInstance(library.unity_recent_projects(), list)
+
     def test_running_apps_only_windowed_by_default(self):
         import psutil
         me = psutil.Process()
@@ -143,7 +178,7 @@ class UnityAndProcessTests(unittest.TestCase):
     def test_list_programs_includes_hub_and_dedupes(self):
         hub = os.path.join(self.tmp, "p.json")
         write(hub, json.dumps([{"title": "Space Mining 3000", "path": os.path.join(self.tmp, "SM")}]))
-        items = library.list_programs(steam_root="", epic_dir=self.tmp, titles={}, hub_path=hub)
+        items = library.list_programs(steam_root="", epic_dir=self.tmp, titles={}, hub_path=hub, unity_roots=[])
         hit = [i for i in items if i["name"] == "Space Mining 3000"]
         self.assertEqual(len(hit), 1)
         self.assertEqual((hit[0]["source"], library.exe_for(hit[0])), ("Unity", "unity.exe"))

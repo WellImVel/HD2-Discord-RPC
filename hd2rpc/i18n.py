@@ -1,15 +1,22 @@
-"""Язык интерфейса: русский текст -> английский, выбор языка."""
+"""Язык интерфейса: русский текст -> английский или украинский, выбор языка."""
 import ctypes
 import os
 
 # ---------------- Язык интерфейса ----------------
-# Тексты в коде написаны по-русски и обёрнуты в T(): при языке "en" берётся перевод из EN_TEXT.
+# Тексты в коде написаны по-русски и обёрнуты в T(): при языке "en" берётся перевод из EN_TEXT,
+# при "uk" из UK_TEXT (hd2rpc/i18n_uk.py). Если перевода нет, остаётся русский текст.
+LANGUAGES = ("ru", "en", "uk")
 LANG = "ru"
 EN_TEXT = {}                    # заполняется ниже (русский текст -> английский)
+UK_TEXT = {}                    # заполняется из i18n_uk.py (русский текст -> украинский)
 
 
 def T(text):
-    return EN_TEXT.get(text, text) if LANG == "en" else text
+    if LANG == "en":
+        return EN_TEXT.get(text, text)
+    if LANG == "uk":
+        return UK_TEXT.get(text, text)
+    return text
 
 
 EN_TEXT.update({
@@ -330,12 +337,18 @@ EN_TEXT.update({
     '● Статус скрыт': '● Status hidden',
     '✓ Похоже на правду': '✓ Looks right',
     'Unity': 'Unity',
+    'Обновление до версии %s не запустилось, возвращена прежняя версия (%s). Настройки не тронуты.': 'The update to version %s did not start, the previous version (%s) was restored. Your settings were not touched.',
+    'Что нового': "What's new",
+    'Версия %s установлена': 'Version %s installed',
+    'Заметок о версии у этого релиза нет.': 'This release has no notes.',
+    'Страница релиза': 'Release page',
+    'Не удалось сделать копию настроек: %s': 'Could not back up the settings: %s',
+    'Проекты Unity не найдены. Откройте проект в редакторе (он появится в «Запущенные сейчас») или нажмите «Папка игры или проекта…» и выберите папку проекта или папку, где проекты лежат.': 'No Unity projects found. Open a project in the editor (it will appear under "Running now") or press "Game or project folder…" and choose the project folder or a folder that contains projects.',
     'Unity: собранные игры берут название из папки «…_Data», а проекты и окно редактора идут как unity.exe с названием проекта (для всех окон Unity действует одно название).': 'Unity: built games take their name from the "..._Data" folder, while projects and the editor window go in as unity.exe with the project name (one name applies to all Unity windows).',
     'В выбранном месте не нашёл подходящих программ': 'No suitable programs found in the chosen place',
     'Все процессы': 'All processes',
     'Всё': 'All',
     'Выберите программу': 'Choose a program',
-    'Для редактора Unity действует одно название: последнее из выбранных': 'Unity Editor uses a single name: the last one selected',
     'Запущенные сейчас': 'Running now',
     'Игровые сервисы': 'Game stores',
     'Источник': 'Source',
@@ -356,22 +369,64 @@ EN_TEXT.update({
 })
 
 
+EN_TEXT.update({
+    'Автопереключение: статус скрыт': 'Auto-switch: status hidden',
+    'Автопереключение: статус снова виден': 'Auto-switch: status visible again',
+    'Дни писать так: пн-пт, сб,вс или 1-5. Пусто = каждый день.': 'Write days like this: mon-fri, sat,sun or 1-5. Empty = every day.',
+    'Дни': 'Days',
+    'Действие': 'Action',
+    'Дни: пн-пт, сб,вс или 1-5 (пусто = каждый день). Действие «Скрыть статус» прячет статус из Discord, пока правило подходит.': 'Days: mon-fri, sat,sun or 1-5 (empty = every day). The "Hide status" action hides the status from Discord while the rule matches.',
+    'каждый день': 'every day',
+    'Пн': 'Mon', 'Вт': 'Tue', 'Ср': 'Wed', 'Чт': 'Thu', 'Пт': 'Fri', 'Сб': 'Sat', 'Вс': 'Sun',
+    'Что-то сломалось': 'Something broke',
+    'Необработанная ошибка: %s': 'Unhandled error: %s',
+    'Что-то пошло не так': 'Something went wrong',
+    'Программа продолжает работать, ошибка записана в crash.log. Если она повторяется, сохраните журнал и пришлите его разработчику.': 'The program keeps running and the error was written to crash.log. If it repeats, save the log and send it to the developer.',
+    'Полоса прогресса ролика': 'Video progress bar',
+    'Карточка': 'Card',
+    'Список друзей': 'Friends list',
+    'Как у вас': 'As you see it',
+    'Так статус выглядит в списке участников сервера и в личных сообщениях.': 'This is how the status looks in the server member list and in direct messages.',
+    'Так выглядит у вас: кнопок нет, их видят только другие.': 'This is how it looks to you: no buttons, only others see them.',
+    'Перетащенный файл не похож на профиль (.hd2profile)': 'The dropped file does not look like a profile (.hd2profile)',
+    'Файлы .hd2profile больше не открываются этой программой': '.hd2profile files no longer open with this program',
+    'Файлы .hd2profile теперь открываются этой программой (двойной щелчок)': '.hd2profile files now open with this program (double click)',
+    'Не удалось изменить связь с файлами:\n%s': 'Could not change the file association:\n%s',
+    'Не открывать .hd2profile этой программой': 'Do not open .hd2profile with this program',
+    'Открывать файлы .hd2profile двойным щелчком': 'Open .hd2profile files by double click',
+    'Фоновый поток остановлен после повторных ошибок. Перезапустите программу.': 'The background thread stopped after repeated errors. Restart the program.',
+    'Фоновый поток упал и запущен заново: см. crash.log': 'The background thread crashed and was restarted: see crash.log',
+})
+
+
+EN_TEXT.update({
+    'Логи VRChat не найдены: очистите поле «Папка логов VRChat»': 'VRChat logs not found: clear the "VRChat log folder" field',
+    'Сейчас: VRChat запущена, но файлы логов (output_log_*.txt) не найдены. Очистите поле «Папка логов VRChat».': 'Now: VRChat is running, but no log files (output_log_*.txt) were found. Clear the "VRChat log folder" field.',
+    'В выбранной папке свежих логов нет, читаю стандартную. Поле «Папка логов VRChat» можно очистить.': 'No recent logs in the chosen folder, reading the default one. You can clear the "VRChat log folder" field.',
+})
+
+
 def system_language():
-    """Язык системы: русский для ru/uk/be, иначе английский. HD2_RPC_LANG=ru|en перекрывает."""
+    """Язык системы: украинский для uk, русский для ru/be, иначе английский. HD2_RPC_LANG=ru|en|uk перекрывает."""
     env = os.environ.get("HD2_RPC_LANG", "").lower()
-    if env in ("ru", "en"):
+    if env in LANGUAGES:
         return env
     try:
         lid = ctypes.windll.kernel32.GetUserDefaultUILanguage() & 0x3FF
-        return "ru" if lid in (0x19, 0x22, 0x23) else "en"
+        return {0x22: "uk", 0x19: "ru", 0x23: "ru"}.get(lid, "en")
     except Exception:
         loc = (os.environ.get("LANG") or os.environ.get("LC_ALL") or "").lower()
-        return "ru" if loc.startswith(("ru", "uk", "be")) else "en"
+        if loc.startswith("uk"):
+            return "uk"
+        return "ru" if loc.startswith(("ru", "be")) else "en"
 
 
 def set_language(choice):
-    """choice: "auto", "ru" или "en". Возвращает установленный язык."""
+    """choice: "auto", "ru", "en" или "uk". Возвращает установленный язык."""
     global LANG
-    LANG = choice if choice in ("ru", "en") else system_language()
+    LANG = choice if choice in LANGUAGES else system_language()
     return LANG
 
+
+from .i18n_uk import UK_TEXT as _UK   # noqa: E402  (после определения словаря, чтобы не было циклического импорта)
+UK_TEXT.update(_UK)

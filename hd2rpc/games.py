@@ -61,6 +61,11 @@ def norm(text: str) -> str:
     return " ".join(re.sub(r"[_\-.]+", " ", str(text).lower()).split())
 
 
+def compact(text: str) -> str:
+    """Для сравнения названий без оглядки на пробелы и знаки: «OVR Advanced Settings» == «OVR AdvancedSettings»."""
+    return re.sub(r"[\W_]+", "", str(text).lower())
+
+
 # Программы, которые лежат рядом с играми (или есть в каталоге), но играми не являются.
 BUILTIN_IGNORE = {
     "wallpaper engine", "wallpaper64.exe", "wallpaper32.exe", "wallpaperservice32.exe", "ui32.exe",
@@ -73,27 +78,37 @@ BUILTIN_IGNORE = {
 
 
 def parse_ignore(text: str) -> set:
-    out = set(BUILTIN_IGNORE) | {norm(x) for x in BUILTIN_IGNORE}
+    out = set(BUILTIN_IGNORE) | {norm(x) for x in BUILTIN_IGNORE} | {compact(x) for x in BUILTIN_IGNORE}
     for line in (text or "").splitlines():
         line = line.split("#", 1)[0].strip()
         if line:
             out.add(line.lower())
             out.add(norm(line))
+            out.add(compact(line))
     return out
 
 
 def is_ignored(base: str, name: str, ignore: set) -> bool:
-    return base in ignore or norm(base) in ignore or norm(name) in ignore
+    stem = os.path.splitext(base)[0]
+    return (base in ignore or norm(base) in ignore or norm(name) in ignore
+            or compact(base) in ignore or compact(stem) in ignore or compact(name) in ignore)
+
+
+AUTO_NAME = "*"
 
 
 def parse_manual(text: str) -> dict:
-    """«eldenring.exe = Elden Ring» по строке -> {"eldenring.exe": "Elden Ring"}. # - комментарий."""
+    """«eldenring.exe = Elden Ring» по строке -> {"eldenring.exe": "Elden Ring"}. # - комментарий.
+    «unity.exe = *» или просто «unity.exe» - название определяется само (AUTO_NAME)."""
     out = {}
     for line in (text or "").splitlines():
         line = line.split("#", 1)[0].strip()
-        if "=" not in line:
+        if not line:
             continue
-        exe, name = (p.strip() for p in line.split("=", 1))
+        if "=" in line:
+            exe, name = (p.strip() for p in line.split("=", 1))
+        else:
+            exe, name = line, AUTO_NAME if line.lower().endswith(".exe") and " " not in line else ""
         if exe and name:
             out[os.path.basename(exe.replace("\\", "/")).lower()] = name[:128]
     return out
@@ -158,17 +173,31 @@ def match_known(index: dict, base: str, exe_path: str):
     return None
 
 
-def find_other_game(manual: dict, known: dict, use_known: bool, guess: bool = False, ignore=None):
-    """Ищет запущенную игру из списка. Возвращает (процесс, название) или None."""
+def _choose(hits, front_pid=None, prefer_pid=None):
+    """Из процессов с одним и тем же exe (например, несколько окон Unity) берёт тот, чьё окно сейчас в фокусе;
+    если фокус не у них, прежний выбор (чтобы статус не прыгал); иначе самый первый."""
+    by_pid = {item[0].pid: item for item in hits}
+    for pid in (front_pid, prefer_pid):
+        if pid in by_pid:
+            return by_pid[pid]
+    return hits[0]
+
+
+def find_other_game(manual: dict, known: dict, use_known: bool, guess: bool = False, ignore=None,
+                    front_pid=None, prefer_pid=None):
+    """Ищет запущенную игру из списка. Возвращает (процесс, название) или None.
+    front_pid - процесс с окном в фокусе, prefer_pid - тот, что показывался в прошлый раз: они нужны, когда
+    одна и та же программа запущена несколько раз (несколько редакторов Unity)."""
     ignore = ignore if ignore is not None else parse_ignore("")
-    guessed = []
+    primary, guessed = [], []
     for proc in psutil.process_iter(["name", "exe"] if guess else ["name"]):
         try:
             base = (proc.info.get("name") or "").lower()
             if not base or base == PROCESS_NAME:
                 continue
             if base in manual:
-                return proc, manual[base]
+                primary.append((proc, manual[base], base))
+                continue
             if use_known and base in known:
                 try:
                     path = proc.exe()
@@ -176,18 +205,27 @@ def find_other_game(manual: dict, known: dict, use_known: bool, guess: bool = Fa
                     path = ""
                 name = match_known(known, base, path)
                 if name and not is_ignored(base, name, ignore):
-                    return proc, name
+                    primary.append((proc, name, base))
+                    continue
             if guess:
                 name = guess_from_path(base, proc.info.get("exe") or "")
                 if name and not is_ignored(base, name, ignore):
-                    guessed.append((proc, name))
+                    guessed.append((proc, name, base))
         except psutil.Error:
             continue
+    if primary:
+        same = [h for h in primary if h[2] == primary[0][2]]
+        proc, name, _base = _choose(same, front_pid, prefer_pid)
+        return proc, name
     if guessed:
         def started(item):
             try:
                 return item[0].create_time()
             except psutil.Error:
                 return float("inf")
-        return min(guessed, key=started)       # если запущено несколько процессов игры - самый ранний
+        earliest = min(guessed, key=started)       # если запущено несколько процессов игры - самый ранний
+        same = [h for h in guessed if h[2] == earliest[2]]
+        same.sort(key=started)
+        proc, name, _base = _choose(same, front_pid, prefer_pid)
+        return proc, name
     return None

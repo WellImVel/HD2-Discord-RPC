@@ -200,6 +200,42 @@ def short_name(exe: str) -> str:
     return KNOWN_NAMES.get(exe) or ("GIMP" if _GIMP.match(exe) else "")
 
 
+def file_description(path: str) -> str:
+    """Описание программы из свойств exe: именно его диспетчер задач показывает как имя приложения
+    («Blender», «Paint»). Только Windows; при любой неудаче пустая строка."""
+    if sys.platform != "win32" or not path:
+        return ""
+    try:
+        import ctypes
+        from ctypes import wintypes
+        ver = ctypes.windll.version
+        size = ver.GetFileVersionInfoSizeW(path, None)
+        if not size:
+            return ""
+        buf = ctypes.create_string_buffer(size)
+        if not ver.GetFileVersionInfoW(path, 0, size, buf):
+            return ""
+        ptr, n = ctypes.c_void_p(), wintypes.UINT()
+        if not ver.VerQueryValueW(buf, "\\VarFileInfo\\Translation", ctypes.byref(ptr), ctypes.byref(n)) or n.value < 4:
+            return ""
+        lang, codepage = ctypes.cast(ptr, ctypes.POINTER(ctypes.c_ushort * 2)).contents
+        sub = "\\StringFileInfo\\%04x%04x\\FileDescription" % (lang, codepage)
+        if not ver.VerQueryValueW(buf, sub, ctypes.byref(ptr), ctypes.byref(n)) or n.value < 2:
+            return ""
+        return ctypes.wstring_at(ptr.value, n.value - 1).strip()[:128]
+    except Exception:
+        return ""
+
+
+def auto_name(exe: str, path: str = "", pid=None, titles=None) -> str:
+    """Название «как в диспетчере задач»: проект Unity из заголовка окна, краткое известное имя,
+    описание из свойств exe, иначе имя файла."""
+    exe = (exe or "").lower()
+    if exe == "unity.exe":
+        return refine_name(exe, "", pid, titles) or "Unity"
+    return short_name(exe) or file_description(path) or pretty_name(exe)
+
+
 def refine_name(exe: str, current: str, pid=None, titles=None) -> str:
     """Название для статуса запущенной программы. У редактора Unity это проект из заголовка окна
     («FemBeast - FEMBEAST - Windows, Mac, Linux - Unity 2022.3.22f1* <DX11>» -> «FemBeast»), так что
@@ -273,6 +309,95 @@ def unity_hub_projects(path: str = "") -> list:
     return out
 
 
+def is_unity_project(folder: str) -> bool:
+    return os.path.isfile(os.path.join(folder, "ProjectSettings", "ProjectSettings.asset")) or (
+        os.path.isdir(os.path.join(folder, "Assets")) and os.path.isdir(os.path.join(folder, "ProjectSettings")))
+
+
+def unity_recent_projects() -> list:
+    """Пути проектов из последних открытых редактором Unity (реестр Windows, RecentlyUsedProjectPaths-N)."""
+    if sys.platform != "win32":
+        return []
+    try:
+        import winreg
+        out = []
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Unity Technologies") as root:
+            i = 0
+            while True:
+                try:
+                    sub = winreg.EnumKey(root, i)
+                except OSError:
+                    break
+                i += 1
+                try:
+                    with winreg.OpenKey(root, sub) as key:
+                        j = 0
+                        while True:
+                            try:
+                                name, value, _kind = winreg.EnumValue(key, j)
+                            except OSError:
+                                break
+                            j += 1
+                            if name.startswith("RecentlyUsedProjectPaths-") and isinstance(value, (bytes, bytearray)):
+                                path = bytes(value).split(b"\0", 1)[0].decode("utf-8", "replace").strip()
+                                if path:
+                                    out.append(os.path.normpath(path))
+                except OSError:
+                    continue
+        return out
+    except Exception:
+        return []
+
+
+def default_unity_roots() -> list:
+    home = os.path.expanduser("~")
+    docs = os.path.join(home, "Documents")
+    return [docs, os.path.join(docs, "Unity Projects"), os.path.join(docs, "UnityProjects"), os.path.join(docs, "Unity"),
+            os.path.join(home, "Desktop"), os.path.join(home, "Unity Projects"), os.path.join(home, "source", "repos")]
+
+
+def find_unity_projects(roots, depth: int = 1) -> list:
+    """Папки проектов Unity внутри roots (на глубину depth)."""
+    found = []
+
+    def scan(folder, left):
+        try:
+            names = sorted(os.listdir(folder))
+        except OSError:
+            return
+        for n in names:
+            path = os.path.join(folder, n)
+            if n.startswith(".") or not os.path.isdir(path):
+                continue
+            if is_unity_project(path):
+                found.append(path)
+            elif left > 0:
+                scan(path, left - 1)
+
+    for root in roots:
+        scan(root, depth - 1)
+    return found
+
+
+def unity_projects(hub_path: str = "", roots=None) -> list:
+    """Проекты Unity из всех источников: Unity Hub, недавние проекты редактора (реестр), типичные папки."""
+    items, seen = [], set()
+
+    def add(item):
+        key = os.path.normcase(os.path.normpath(item["dir"])) if item.get("dir") else item["name"].lower()
+        if key not in seen:
+            seen.add(key)
+            items.append(item)
+
+    for it in unity_hub_projects(hub_path):
+        add(it)
+    for path in unity_recent_projects() + find_unity_projects(default_unity_roots() if roots is None else roots):
+        if os.path.isdir(path):
+            name = unity_project_name(path) or os.path.basename(path.rstrip("\\/"))
+            add({"name": name, "source": "Unity", "dir": path, "exe": "unity.exe"})
+    return items
+
+
 def running_apps(all_procs: bool = False, titles=None) -> list:
     """Запущенные программы как в диспетчере задач. По умолчанию только «Приложения» (у них есть окно);
     all_procs=True добавляет фоновые процессы (кроме папки Windows)."""
@@ -291,7 +416,8 @@ def running_apps(all_procs: bool = False, titles=None) -> list:
             continue
         seen.add(base)
         title = titles.get(pid, "")
-        name, source = pretty_name(base), "window" if pid in titles else "process"
+        name, source = short_name(base) or file_description(exe) or pretty_name(base), \
+            "window" if pid in titles else "process"
         project = unity_title_project(title) if base == "unity.exe" else ""
         built = unity_product_name(exe)
         if project or built:
@@ -312,17 +438,22 @@ def item_from_exe(path: str) -> dict:
 def items_from_folder(folder: str) -> list:
     """Что можно добавить из выбранной папки: проект Unity (редактор) либо самые крупные exe игры."""
     project = unity_project_name(folder)
-    if project:
-        return [{"name": project, "source": "Unity", "dir": folder, "exe": "unity.exe", "running": False}]
+    if project or is_unity_project(folder):
+        name = project or os.path.basename(folder.rstrip("\\/"))
+        return [{"name": name, "source": "Unity", "dir": folder, "exe": "unity.exe", "running": False}]
+    inside = find_unity_projects([folder], depth=2)           # выбрали папку, где лежат несколько проектов
+    if inside:
+        return [{"name": unity_project_name(p) or os.path.basename(p), "source": "Unity", "dir": p,
+                 "exe": "unity.exe", "running": False} for p in inside]
     return [item_from_exe(path) for _name, path in find_exe_paths(folder)]
 
 
 def list_programs(steam_root=None, epic_dir: str = "", all_procs: bool = False, titles=None,
-                  hub_path: str = "") -> list:
+                  hub_path: str = "", unity_roots=None) -> list:
     """Всё, из чего можно выбирать: [{name, source, dir, exe, running}], без повторов по названию."""
     items = []
     for fn in (lambda: steam_games(steam_root_path() if steam_root is None else steam_root),
-               lambda: epic_games(epic_dir), gog_games, lambda: unity_hub_projects(hub_path), running_games,
+               lambda: epic_games(epic_dir), gog_games, lambda: unity_projects(hub_path, unity_roots), running_games,
                lambda: running_apps(all_procs, titles)):
         try:
             items += fn()

@@ -1,19 +1,20 @@
 """Фоновый поток: следит за игрой и обновляет Discord."""
 import asyncio
 import json
+import sys
 import threading
 import time
 import psutil
 from pypresence import Presence
 from .config import CHECK_INTERVAL, EXIT_AFTER_CHECKS, LAUNCH_DELAY, MEMORY_LOG_EVERY, MIN_UPDATE_GAP, OTHER_SCAN_EVERY, PARTY_MIN_INTERVAL, PARTY_RECHECK, PRESENCE_REFRESH, PROCESS_NAME, RPC_BACKOFF_BASE, RPC_BACKOFF_MAX, describe_error
 from .covers import find_cover
-from .detect import PartyDetector
-from .games import find_other_game, load_known, parse_ignore, parse_manual
+from .detect import PartyDetector, foreground_pid
+from .games import AUTO_NAME, find_other_game, load_known, parse_ignore, parse_manual
 from .i18n import T
 from .ipc import install_pipe_fallback, pipe_numbers
 from .presence import presence_args, rpc_kwargs
-from . import vrcapi
-from .library import refine_name
+from . import crash, vrcapi
+from .library import auto_name, pretty_name, refine_name
 from .media import media_for
 from .vrchat import VRChatTracker, detect_platform, find_vrchat, is_hidden, vrchat_args
 
@@ -43,6 +44,10 @@ def find_game():
             return proc
     return None
 
+
+
+MAX_RESTARTS = 5              # сколько раз за RESTART_WINDOW фоновый поток перезапускается после ошибки
+RESTART_WINDOW = 600
 
 
 class Worker(threading.Thread):
@@ -81,6 +86,25 @@ class Worker(threading.Thread):
         threading.Thread(target=work, daemon=True).start()
 
     def run(self) -> None:
+        """Присматривает за основным циклом: если в нём случилась ошибка, пишет её в crash.log и запускает цикл заново.
+        Без этого одна неожиданная ошибка навсегда останавливала бы обновление статуса, пока окно выглядело живым."""
+        crashes = []
+        while not self.stop_event.is_set():
+            try:
+                self._run_once()
+                return
+            except Exception:
+                crash.handle(*sys.exc_info(), where="worker")
+                now = time.time()
+                crashes = [t for t in crashes if now - t < RESTART_WINDOW] + [now]
+                if len(crashes) > MAX_RESTARTS:
+                    self.log(T("Фоновый поток остановлен после повторных ошибок. Перезапустите программу."))
+                    self.status(False, False)
+                    return
+                self.log(T("Фоновый поток упал и запущен заново: см. crash.log"))
+                self.stop_event.wait(5)
+
+    def _run_once(self) -> None:
         asyncio.set_event_loop(asyncio.new_event_loop())   # pypresence живёт в этом потоке
         rpc = None
         rpc_cid = None
@@ -162,14 +186,23 @@ class Worker(threading.Thread):
                             other_hit = find_other_game(parse_manual(cfg.get("other_games", "")),
                                                         known or {}, bool(cfg.get("other_known")),
                                                         bool(cfg.get("other_auto")),
-                                                        parse_ignore(cfg.get("other_ignore", "")))
+                                                        parse_ignore(cfg.get("other_ignore", "")),
+                                                        front_pid=foreground_pid(),
+                                                        prefer_pid=other_hit[0].pid if other_hit else None)
                         if other_hit is not None:
                             oproc, other_name = other_hit
                             try:
+                                exe_name = ""
                                 try:
-                                    other_name = refine_name(oproc.name(), other_name, oproc.pid)
+                                    exe_name = oproc.name()
+                                    if other_name == AUTO_NAME:      # «unity.exe = *»: название определяется само
+                                        other_name = auto_name(exe_name, oproc.exe(), oproc.pid)
+                                    else:
+                                        other_name = refine_name(exe_name, other_name, oproc.pid)
                                 except Exception:
-                                    pass            # название по заголовку окна необязательно: остаётся прежнее
+                                    pass                # название по окну необязательно: остаётся прежнее
+                                if other_name == AUTO_NAME:
+                                    other_name = pretty_name(exe_name) if exe_name else "?"
                                 if not oproc.is_running():
                                     raise psutil.Error
                                 start = int(oproc.create_time())
@@ -224,7 +257,7 @@ class Worker(threading.Thread):
                             start = int(detected_at)
                 in_game = proc is not None
 
-                if mode is not None and cfg.get("status_hidden"):
+                if mode is not None and (cfg.get("status_hidden") or cfg.get("auto_hide")):
                     if rpc is not None:                       # пользователь скрыл статус: убираем и ждём
                         disconnect()
                         self.log(T("Статус скрыт"))
@@ -322,9 +355,12 @@ class Worker(threading.Thread):
                 else:
                     last_cover_key = None
                     tracker, vrc_snap = None, None
-                if (vrc_snap, vrc_platform) != last_vrc_emit:
-                    last_vrc_emit = (vrc_snap, vrc_platform)
-                    self.emit(("vrchat", vrc_snap, vrc_platform))                 # для вкладки VRChat и предпросмотра
+                log_state = tracker.log_state() if tracker else ""
+                if (vrc_snap, vrc_platform, log_state) != last_vrc_emit:
+                    last_vrc_emit = (vrc_snap, vrc_platform, log_state)
+                    if log_state == "none":
+                        self.log(T("Логи VRChat не найдены: очистите поле «Папка логов VRChat»"))
+                    self.emit(("vrchat", vrc_snap, vrc_platform, log_state))                 # для вкладки VRChat и предпросмотра
                 if mode == "other":
                     if other_name != last_other:
                         self.log(T("Другая игра: %s") % other_name)

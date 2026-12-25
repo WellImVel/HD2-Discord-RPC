@@ -1,5 +1,7 @@
 """Окно «Кастомизация»: название, значок программы, картинка персонажа."""
 from .uicommon import *  # noqa: F401,F403
+from .dpi import place_dialog
+from .scrollframe import ScrollFrame
 
 
 class CustomizeMixin:
@@ -22,8 +24,11 @@ class CustomizeMixin:
         win.resizable(False, False)
         win.transient(self.root)
         pad = {"padx": 8, "pady": 5}
-        f = ttk.Frame(win, padding=14)
-        f.grid()
+        sf = ScrollFrame(win, bg=self.t["bg"])
+        sf.pack(fill="both", expand=True)
+        f = sf.body
+        f.configure(padding=14)
+        self.custom_scroll = sf
 
         ttk.Label(f, text=T("Тема")).grid(row=0, column=0, sticky="w", **pad)
         self.theme_box = ttk.Combobox(f, state="readonly", width=24,
@@ -76,8 +81,7 @@ class CustomizeMixin:
             if event.widget is win:
                 self.custom_win = self.theme_box = self.icon_prev = None
         win.bind("<Destroy>", closed)
-        win.update_idletasks()
-        win.geometry("+%d+%d" % (self.root.winfo_rootx() + 80, self.root.winfo_rooty() + 90))
+        place_dialog(win, self.root, dx=80, dy=90, scroll=sf)
 
     def _load_app_icons(self) -> None:
         """Готовит значки окна: свой (если выбран) или стандартный."""
@@ -92,6 +96,13 @@ class CustomizeMixin:
                 self.app64 = self.icon48
         except (tk.TclError, OSError):
             self.app48, self.app128, self.app64 = self.icon48, self.icon128, self.icon48
+        try:    # уменьшенный значок для компактной шапки
+            if custom is not None:
+                self.app32 = tk.PhotoImage(data=base64.b64encode(appicon.to_png_bytes(custom, 32)))
+            else:
+                self.app32 = self.icon48.zoom(2).subsample(3) if self.icon48 is not None else None
+        except (tk.TclError, OSError):
+            self.app32 = self.app48
 
     def window_title(self) -> str:
         title = self.vars["app_title"].get().strip() or DEFAULT_HEADER[0]
@@ -122,8 +133,8 @@ class CustomizeMixin:
                 self.root.iconphoto(True, self.app128)
             except tk.TclError:
                 pass
-        if self.header_icon is not None and self.app48 is not None:
-            self.header_icon.configure(image=self.app48)
+        if self.header_icon is not None and self.app32 is not None:
+            self.header_icon.configure(image=self.app32)
         if self.icon_prev is not None and self.app64 is not None:
             self.icon_prev.configure(image=self.app64)
         if self.tray is not None:
@@ -168,7 +179,8 @@ class CustomizeMixin:
         sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
         rest_w = self.main.winfo_reqwidth() + self.side.winfo_reqwidth() + 24     # окно без картинки + рамки
         max_w = max(min(CHAR_MAX_W, sw - rest_w - 40), 160)
-        max_h = max(sh - 90 - self.header.winfo_reqheight() - 4 - 30, 200)
+        fit = sh - 90 - self.header.winfo_reqheight() - 4 - 30
+        max_h = max(min(fit, self.main.winfo_reqheight() - 20), 200)     # картинка не растягивает окно по высоте
         return max_w, max_h
 
     def load_character(self) -> None:

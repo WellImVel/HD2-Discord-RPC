@@ -5,9 +5,12 @@ from datetime import datetime
 from tkinter import messagebox, ttk
 
 from . import autoswitch
-from .autoswitch import KIND_EXE, KIND_TIME
+from .autoswitch import HIDE, KIND_EXE, KIND_TIME
 from .config import APP_TITLE, save_config
+from .dpi import place_dialog
 from .i18n import T
+
+DAY_NAMES = ("Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс")
 
 AUTO_EVERY_MS = 15000       # как часто смотреть, подошло ли какое-то правило
 
@@ -58,6 +61,9 @@ class AutoSwitchMixin:
         if not force and self._window_busy():
             return False                    # попробуем в следующий раз
         self._auto_seen = target
+        self._autoswitch_hide(target == HIDE)
+        if target == HIDE:
+            target = None                   # скрытие не меняет профиль: возвращаем тот, что был до правил
         active = self.cfg.get("active_profile")
         if target:
             if target == active:
@@ -81,6 +87,20 @@ class AutoSwitchMixin:
                 pass
         return True
 
+    def _autoswitch_hide(self, want: bool) -> None:
+        """Правило «скрыть статус»: включает и выключает скрытие, не трогая ручную кнопку «Скрыть статус»."""
+        if bool(self.cfg.get("auto_hide")) == want:
+            return
+        self.cfg["auto_hide"] = want
+        try:
+            save_config(self.cfg)
+        except OSError:
+            pass
+        self.log(T("Автопереключение: статус скрыт") if want else T("Автопереключение: статус снова виден"))
+        self.refresh_status()
+        self._refresh_hide_btn()
+        self._update_tray_menu()
+
     # ----- окно правил -----
     def _set_rules(self, rules: list) -> bool:
         self.cfg["auto_rules"] = rules
@@ -92,15 +112,18 @@ class AutoSwitchMixin:
         self._auto_seen = object()          # правила поменялись: проверим заново
         return True
 
-    def rules_add(self, kind: str, value: str, profile: str) -> bool:
-        rule = autoswitch.clean_rules([{"kind": kind, "value": value, "profile": profile}])
+    def rules_add(self, kind: str, value: str, profile: str, days: str = "") -> bool:
+        if autoswitch.canonical_days(days) is None:
+            messagebox.showerror(APP_TITLE, T("Дни писать так: пн-пт, сб,вс или 1-5. Пусто = каждый день."))
+            return False
+        rule = autoswitch.clean_rules([{"kind": kind, "value": value, "profile": profile, "days": days}])
         if not rule:
             if kind == KIND_TIME:
                 messagebox.showerror(APP_TITLE, T("Время нужно писать так: 22:00-06:00"))
             else:
                 messagebox.showerror(APP_TITLE, T("Впишите название программы, например game.exe"))
             return False
-        if profile not in self.cfg.get("profiles", {}):
+        if profile != HIDE and profile not in self.cfg.get("profiles", {}):
             messagebox.showerror(APP_TITLE, T("Выберите профиль."))
             return False
         return self._set_rules(autoswitch.clean_rules(self.cfg.get("auto_rules")) + rule)
@@ -116,39 +139,51 @@ class AutoSwitchMixin:
         win.resizable(False, False)
         body = ttk.Frame(win, padding=12)
         body.pack(fill="both", expand=True)
-        ttk.Label(body, style="Sub.TLabel", wraplength=480, justify="left",
+        ttk.Label(body, style="Sub.TLabel", wraplength=560, justify="left",
                   text=T("Правила смотрятся сверху вниз, работает первое подходящее. Когда не подходит ни одно, "
                          "возвращается профиль, выбранный вручную. Пока открыто окно программы, профиль не меняется.")
                   ).pack(anchor="w", pady=(0, 8))
-        tv = ttk.Treeview(body, columns=("value", "profile"), height=6, selectmode="browse")
+        tv = ttk.Treeview(body, columns=("value", "days", "profile"), height=6, selectmode="browse")
         tv.heading("#0", text=T("Когда"))
         tv.heading("value", text=T("Условие"))
-        tv.heading("profile", text=T("Профиль"))
+        tv.heading("days", text=T("Дни"))
+        tv.heading("profile", text=T("Действие"))
         tv.column("#0", width=150)
-        tv.column("value", width=170)
+        tv.column("value", width=140)
+        tv.column("days", width=110)
         tv.column("profile", width=150)
         tv.pack(fill="x")
+        hide_label = "⦸ " + T("Скрыть статус")
+        day_names = [T(d) for d in DAY_NAMES]
         kinds = {T("По времени"): KIND_TIME, T("Когда запущена программа"): KIND_EXE}
         names = {v: k for k, v in kinds.items()}
 
         def fill() -> None:
             tv.delete(*tv.get_children())
             for r in autoswitch.clean_rules(self.cfg.get("auto_rules")):
-                tv.insert("", "end", text=names[r["kind"]], values=(r["value"], r["profile"]))
+                tv.insert("", "end", text=names[r["kind"]], values=(
+                    r["value"], autoswitch.days_label(r["days"], day_names, T("каждый день")),
+                    hide_label if r["profile"] == HIDE else r["profile"]))
 
         form = ttk.Frame(body)
         form.pack(fill="x", pady=(10, 0))
-        kind_var, val_var, prof_var = tk.StringVar(value=T("По времени")), tk.StringVar(), tk.StringVar()
+        kind_var, val_var, prof_var, days_var = (tk.StringVar(value=T("По времени")), tk.StringVar(),
+                                                 tk.StringVar(), tk.StringVar())
         ttk.Combobox(form, state="readonly", width=22, values=list(kinds), textvariable=kind_var).grid(
             row=0, column=0, padx=(0, 6))
-        ttk.Entry(form, textvariable=val_var, width=20).grid(row=0, column=1, padx=(0, 6))
+        ttk.Entry(form, textvariable=val_var, width=16).grid(row=0, column=1, padx=(0, 6))
+        ttk.Entry(form, textvariable=days_var, width=10).grid(row=0, column=2, padx=(0, 6))
         profiles = list(self.cfg.get("profiles", {}))
-        prof_box = ttk.Combobox(form, state="readonly", width=16, values=profiles, textvariable=prof_var)
-        prof_box.grid(row=0, column=2, padx=(0, 6))
+        prof_box = ttk.Combobox(form, state="readonly", width=16, values=profiles + [hide_label], textvariable=prof_var)
+        prof_box.grid(row=0, column=3, padx=(0, 6))
         if profiles:
             prof_var.set(self.cfg.get("active_profile") or profiles[0])
-        hint = ttk.Label(body, style="Sub.TLabel", text=T("Например: 22:00-06:00 (можно через полночь)"))
+        hint = ttk.Label(body, style="Sub.TLabel", wraplength=560, justify="left",
+                         text=T("Например: 22:00-06:00 (можно через полночь)"))
         hint.pack(anchor="w", pady=(4, 0))
+        ttk.Label(body, style="Sub.TLabel", wraplength=560, justify="left",
+                  text=T("Дни: пн-пт, сб,вс или 1-5 (пусто = каждый день). Действие «Скрыть статус» прячет статус из Discord, пока правило подходит.")
+                  ).pack(anchor="w", pady=(2, 0))
 
         def on_kind(*_a) -> None:
             hint.configure(text=T("Например: 22:00-06:00 (можно через полночь)") if kinds[kind_var.get()] == KIND_TIME
@@ -157,8 +192,10 @@ class AutoSwitchMixin:
         kind_var.trace_add("write", on_kind)
 
         def add() -> None:
-            if self.rules_add(kinds[kind_var.get()], val_var.get(), prof_var.get()):
+            profile = HIDE if prof_var.get() == hide_label else prof_var.get()
+            if self.rules_add(kinds[kind_var.get()], val_var.get(), profile, days_var.get()):
                 val_var.set("")
+                days_var.set("")
                 fill()
 
         def selected_index():
@@ -182,15 +219,15 @@ class AutoSwitchMixin:
                 kids = tv.get_children()
                 tv.selection_set(kids[i + d])
 
-        ttk.Button(form, text=T("Добавить"), command=add, style="Accent.TButton").grid(row=0, column=3)
+        ttk.Button(form, text=T("Добавить"), command=add, style="Accent.TButton").grid(row=0, column=4)
         bar = ttk.Frame(body)
         bar.pack(fill="x", pady=(10, 0))
         ttk.Button(bar, text=T("Удалить"), command=remove).pack(side="left")
-        ttk.Button(bar, text="▲", width=3, command=lambda: move(-1)).pack(side="left", padx=(8, 0))
-        ttk.Button(bar, text="▼", width=3, command=lambda: move(1)).pack(side="left", padx=4)
+        ttk.Button(bar, text="▲", style="Mini.TButton", command=lambda: move(-1)).pack(side="left", padx=(8, 0))
+        ttk.Button(bar, text="▼", style="Mini.TButton", command=lambda: move(1)).pack(side="left", padx=4)
         ttk.Button(bar, text=T("Закрыть"), command=win.destroy).pack(side="right")
         fill()
-        self.rules_widgets = {"tree": tv, "kind": kind_var, "value": val_var, "profile": prof_var,
+        self.rules_widgets = {"tree": tv, "kind": kind_var, "value": val_var, "profile": prof_var, "days": days_var,
+                              "hide_label": hide_label,
                               "add": add, "remove": remove, "move": move, "fill": fill}
-        win.update_idletasks()
-        win.geometry("+%d+%d" % (self.root.winfo_rootx() + 50, self.root.winfo_rooty() + 60))
+        place_dialog(win, self.root)

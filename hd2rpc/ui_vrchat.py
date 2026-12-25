@@ -18,6 +18,7 @@ class VRChatTabMixin:
         for i, (key, text) in enumerate(rows):
             self._check_at(f, key, text, i // 2, i % 2)
         self._check_at(f, "vrc_media", T("Видео и музыка из плеера мира"), 4, 0)
+        self._check_at(f, "vrc_media_progress", T("Полоса прогресса ролика"), 4, 1)
         self._check_at(f, "vrc_world_image", T("Картинка мира (нужен вход)"), 5, 0)
         lrow = ttk.Frame(f)
         lrow.grid(row=5, column=1, sticky="w", **pad)
@@ -134,9 +135,13 @@ class VRChatTabMixin:
             return
         if self.detected_other != "VRChat":
             text = T("Сейчас: VRChat не запущена")
+        elif self.detected_vrc is None and getattr(self, "vrc_log_state", "") == "none":
+            text = T("Сейчас: VRChat запущена, но файлы логов (output_log_*.txt) не найдены. Очистите поле «Папка логов VRChat».")
         elif self.detected_vrc is None:
             text = T("Сейчас: VRChat запущена, мир не определён (меню или загрузка)")
         else:
             v = self.detected_vrc
             text = T("Сейчас: %s · %s #%s · игроков: %d") % (v["world_name"] or "?", v["type"], v["number"], v["players"])
+        if self.detected_other == "VRChat" and getattr(self, "vrc_log_state", "") == "other":
+            text += "\n" + T("В выбранной папке свежих логов нет, читаю стандартную. Поле «Папка логов VRChat» можно очистить.")
         self.vrc_status.configure(text=text)

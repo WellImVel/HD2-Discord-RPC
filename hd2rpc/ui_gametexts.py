@@ -3,7 +3,7 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 
 from .config import APP_TITLE, save_config
-from .games import parse_manual
+from .games import AUTO_NAME, parse_manual
 from .i18n import T
 
 KEYS = ("details", "state", "large_image", "large_text")
@@ -23,7 +23,7 @@ class GameTextsMixin:
         for row in (self.cfg.get("other_game_texts") or {}).values():
             if isinstance(row, dict) and row.get("name"):
                 names.append(row["name"])
-        names += list(parse_manual(self.other_text.get("1.0", "end")).values())
+        names += [n for n in parse_manual(self.other_text.get("1.0", "end")).values() if n != AUTO_NAME]
         if self.detected_other and self.detected_other != "VRChat":
             names.append(self.detected_other)
         seen, out = set(), []

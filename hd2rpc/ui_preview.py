@@ -38,6 +38,12 @@ class PreviewMixin:
                                 font=("Segoe UI", 8),
                                 text=T("Кнопки видят только другие люди: в своём профиле вы их не увидите."))
         self.pv_hint.pack(fill="x", padx=12, pady=(10, 10))
+        # как показать карточку: профиль целиком, строка в списке друзей или так, как видите вы сами
+        self.vars["preview_mode"] = tk.StringVar(value=self.cfg.get("preview_mode") or "card")
+        modes = ttk.Frame(self.pv_frame)
+        modes.pack(fill="x", padx=8, pady=(0, 6))
+        for value, text in (("card", T("Карточка")), ("list", T("Список друзей")), ("self", T("Как у вас"))):
+            ttk.Radiobutton(modes, text=text, value=value, variable=self.vars["preview_mode"]).pack(side="left", padx=(0, 10))
         self.cover_photo = None         # настоящая обложка игры (если нашли)
         self.pv_t0 = time.time()
         self.pv_start = self.pv_t0      # с какого момента считать время в предпросмотре
@@ -132,7 +138,20 @@ class PreviewMixin:
         else:
             args = presence_args(cfg, prefix, int(self.pv_start), ctx)  # ровно то, что уйдёт в Discord
         head = {"watching": T("Смотрит"), "listening": T("Слушает")}.get(args.get("activity_type"))
+        mode = self.vars["preview_mode"].get() if "preview_mode" in self.vars else "card"
+        if mode not in ("card", "list", "self"):
+            mode = "card"
+        compact = mode == "list"
+        if mode in ("list", "self"):
+            args = dict(args)
+            args.pop("buttons", None)           # в списке кнопок нет, а в своём профиле вы их не видите
         self.pv_head.configure(text=head or T("Играет в"))
+        self.pv_head.pack_forget()
+        if not compact:
+            self.pv_head.pack(fill="x", padx=12, pady=(10, 8), before=self.pv_row)
+        self.pv_hint.configure(text={"card": T("Кнопки видят только другие люди: в своём профиле вы их не увидите."),
+                                     "list": T("Так статус выглядит в списке участников сервера и в личных сообщениях."),
+                                     "self": T("Так выглядит у вас: кнопок нет, их видят только другие.")}[mode])
         name_text = args.get("name") or T("(имя вашего приложения)")
 
         # цвета: карточка Discord всегда тёмная, независимо от темы программы
@@ -152,24 +171,29 @@ class PreviewMixin:
 
         # картинки: настоящие из вашего приложения Discord (по ключу), у других игр ещё и обложка
         c = self.pv_img
+        size = 40 if compact else 72            # в списке друзей картинка мельче
+        mid = size // 2
+        c.configure(width=size, height=size)
         c.delete("all")
-        c.create_rectangle(0, 0, 72, 72, fill=dc["art"], outline=dc["line"])
+        c.create_rectangle(0, 0, size, size, fill=dc["art"], outline=dc["line"])
         cid = (cfg.get("client_id") or "").strip()
         large = args.get("large_image") or ""
         photo = None
         if large.startswith("http"):
             photo = self.cover_photo if prefix in ("other_", "vrc_") else None
+            if photo is not None and compact:
+                photo = self._small_cover(photo)
         elif large:
-            photo = self._asset_photo(cid, large, 72, False)
+            photo = self._asset_photo(cid, large, size, False)
         if photo is not None:
-            c.create_image(36, 36, image=photo)
+            c.create_image(mid, mid, image=photo)
         elif large and self.icon48 is not None and not large.startswith("http"):
-            c.create_image(36, 36, image=self.icon48)      # пока картинка грузится или ключа нет в Discord
+            c.create_image(mid, mid, image=self.icon48)      # пока картинка грузится или ключа нет в Discord
         else:
-            c.create_text(36, 36, text=T("нет\nкартинки"), fill=dc["sub"], font=("Segoe UI", 8),
-                          justify="center")
+            c.create_text(mid, mid, text=T("нет\nкартинки") if not compact else "", fill=dc["sub"],
+                          font=("Segoe UI", 8), justify="center")
         small = args.get("small_image") or ""
-        if small:
+        if small and not compact:
             c.create_oval(46, 46, 72, 72, fill=dc["card"], outline=dc["card"])
             sp = self._asset_photo(cid, small, 22, True) if not small.startswith("http") else None
             if sp is not None:
@@ -184,8 +208,9 @@ class PreviewMixin:
         self.pv_timer = "start" in args
         for lbl in (self.pv_name, self.pv_details, self.pv_state, self.pv_time):
             lbl.pack_forget()
-        for lbl, text in ((self.pv_name, name_text), (self.pv_details, args.get("details") or ""),
-                          (self.pv_state, state),
+        clip = (lambda x: x if len(x) <= 34 else x[:33].rstrip() + "…") if compact else (lambda x: x)
+        for lbl, text in ((self.pv_name, clip(name_text)), (self.pv_details, clip(args.get("details") or "")),
+                          (self.pv_state, clip(state)),
                           (self.pv_time, "\U0001F3AE " + self._fmt_elapsed(int(time.time() - self.pv_start))
                            if self.pv_timer else "")):
             if text:
@@ -221,6 +246,16 @@ class PreviewMixin:
         if notes:
             self.pv_warn.configure(text="\n".join(notes))
             self.pv_warn.pack(fill="x", padx=12, pady=(6, 0), before=self.pv_hint)
+
+    def _small_cover(self, photo):
+        """Обложка вдвое меньше для строки в списке друзей (сохраняется, чтобы не пересоздавать каждый раз)."""
+        cache = getattr(self, "_small_cover_cache", None)
+        if cache is None or cache[0] is not photo:
+            try:
+                cache = self._small_cover_cache = (photo, photo.subsample(2, 2))
+            except tk.TclError:
+                return None
+        return cache[1]
 
     VRC_SAMPLE = {"world_id": "wrld_sample", "instance_id": "12345~region(eu)", "world_name": "The Black Cat",
                   "type": "Public", "number": "12345", "region": "EU", "public": True, "players": 12,

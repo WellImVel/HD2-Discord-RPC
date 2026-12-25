@@ -39,7 +39,7 @@ class MediaTests(unittest.TestCase):
             calls.append(endpoint)
             return {"title": "Песня", "author_name": "Автор", "thumbnail_url": "https://i.ytimg.com/x.jpg"}
 
-        r = media.MediaResolver(fetch=fake)
+        r = media.MediaResolver(fetch=fake, fetch_page=lambda u: "")
         url = "https://www.youtube.com/watch?v=abc"
         first = r.get(url)
         self.assertEqual(first["title"], "youtube.com")             # пока ответа нет: имя сайта
@@ -54,18 +54,18 @@ class MediaTests(unittest.TestCase):
     def test_resolver_failure_and_bad_thumb(self):
         def boom(_):
             raise OSError("нет сети")
-        r = media.MediaResolver(fetch=boom)
+        r = media.MediaResolver(fetch=boom, fetch_page=lambda u: "")
         url = "https://youtu.be/q"
         r.get(url)
         time.sleep(0.1)
         self.assertEqual(r.get(url)["title"], "youtu.be")
-        r2 = media.MediaResolver(fetch=lambda e: {"title": "T", "thumbnail_url": "http://insecure/x.jpg"})
+        r2 = media.MediaResolver(fetch=lambda e: {"title": "T", "thumbnail_url": "http://insecure/x.jpg"}, fetch_page=lambda u: "")
         r2.get(url)
         time.sleep(0.1)
         self.assertEqual(r2.get(url)["thumb"], "")
 
     def test_media_for_expires(self):
-        r = media.MediaResolver(fetch=lambda e: {})
+        r = media.MediaResolver(fetch=lambda e: {}, fetch_page=lambda u: "")
         snap = {"media_url": "https://vimeo.com/1", "media_ts": 1000}
         self.assertEqual(media.media_for(snap, now=1000 + 60, res=r)["title"], "vimeo.com")
         self.assertIsNone(media.media_for(snap, now=1000 + media.MAX_AGE + 1, res=r))
