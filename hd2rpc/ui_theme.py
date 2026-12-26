@@ -45,6 +45,7 @@ class ThemeMixin:
         st.configure("TNotebook", background=t["bg"], bordercolor=t["border"],
                      lightcolor=t["border"], darkcolor=t["border"])
         widgetstyle.apply(self.root, st, self.theme_key, t)        # скруглённые кнопки и вкладки
+        self.recolor_character()
         st.configure("TSpinbox", fieldbackground=t["entry"], foreground=t["fg"],
                      background=t["btn"], arrowcolor=t["accent"], bordercolor=t["border"],
                      insertcolor=t["fg"])

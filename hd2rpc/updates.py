@@ -69,11 +69,17 @@ def fetch_update_info(source, timeout=6.0):
         obj = None
     if not isinstance(obj, dict):
         obj = {"version": text.splitlines()[0] if text else ""}
+    return release_info(obj)
+
+
+def release_info(obj: dict) -> dict:
+    """Разбирает ответ GitHub Releases (или свой маленький JSON) в единый вид."""
     download = _https_or_empty(obj.get("download"))
     sha256, sha_url = str(obj.get("sha256") or "").lower(), _https_or_empty(obj.get("sha256_url"))
     if "tag_name" in obj:                                   # ответ GitHub Releases
+        assets = obj.get("assets") or []
         obj = {"version": obj.get("tag_name"), "url": obj.get("html_url"), "notes": obj.get("body")}
-        for asset in json.loads(text).get("assets") or []:
+        for asset in assets:
             name = str(asset.get("name") or "").lower()
             if name.endswith(".exe") and not download:
                 download = _https_or_empty(asset.get("browser_download_url"))
@@ -238,9 +244,9 @@ def build_swap_script(new_path: str, cur_path: str, tries: int = 60, ok_flag: st
     return text
 
 
-def schedule_replace(new_path: str, cur_path: str, version: str = "") -> None:
+def schedule_replace(new_path: str, cur_path: str, version: str = "", rollback: bool = True) -> None:
     """Запускает bat-файл замены (с откатом, если новая версия не запустится); после этого программа должна закрыться."""
-    ok_flag, fail_flag = flag_paths()
+    ok_flag, fail_flag = flag_paths() if rollback else ("", "")
     fd, script = tempfile.mkstemp(suffix=".bat", prefix="hd2_rpc_update_")
     with os.fdopen(fd, "w", encoding="mbcs" if sys.platform == "win32" else "utf-8", newline="") as f:
         f.write(build_swap_script(new_path, cur_path, ok_flag=ok_flag, fail_flag=fail_flag, version=version))

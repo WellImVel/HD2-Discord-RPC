@@ -12,12 +12,30 @@ class LifecycleMixin:
             self.quit()
 
     def show(self) -> None:
-        self.root.deiconify()
+        # Windows показывает окно раньше, чем Tk его нарисует: до отрисовки держим его прозрачным
+        veil = sys.platform == "win32" and self.root.state() == "withdrawn"
+        if veil:
+            self.root.attributes("-alpha", 0.0)
+        try:
+            self.root.deiconify()
+            if veil:
+                self.root.update()
+        finally:
+            if veil:
+                self.root.attributes("-alpha", 1.0)
         self.root.lift()
         self.root.focus_force()
 
     def quit(self) -> None:
         self.worker.stop_event.set()
+        try:
+            self.hotkey.stop()
+        except Exception:
+            pass
+        try:
+            self.worker.stats.flush()
+        except Exception:
+            pass
         try:
             self.worker.detector.close()
         except Exception:
@@ -54,6 +72,8 @@ class LifecycleMixin:
                 pystray.Menu.SEPARATOR,
                 pystray.MenuItem(T("Скрыть статус"), on_ui(self.toggle_hidden),
                                  checked=lambda item: bool(self.cfg.get("status_hidden") or self.cfg.get("auto_hide"))),
+                pystray.MenuItem(T("Мини-режим"), on_ui(self.toggle_mini),
+                                 checked=lambda item: bool(self.cfg.get("mini_mode"))),
                 pystray.Menu.SEPARATOR,
                 pystray.MenuItem(T("Выход"), on_ui(self.quit)),
             )

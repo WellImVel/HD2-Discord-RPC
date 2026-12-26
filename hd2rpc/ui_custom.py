@@ -7,6 +7,8 @@ from .scrollframe import ScrollFrame
 class CustomizeMixin:
     """Подмешивается в App (hd2rpc/gui.py)."""
 
+    char_source = None
+
     # ----- иконка программы -----
     def show_custom_dialog(self) -> None:
         """Окно «Кастомизация»: тема, картинка персонажа, иконка программы."""
@@ -55,6 +57,14 @@ class CustomizeMixin:
             cb.grid(row=2, column=1, sticky="w", **pad)
             ttk.Button(cb, text=T("Выбрать картинку…"), command=self.choose_character).pack(side="left")
             ttk.Button(cb, text=T("Убрать"), command=self.remove_character).pack(side="left", padx=6)
+
+            sizes = {"compact": T("Компактный"), "medium": T("Средний"), "large": T("Крупный")}
+            ttk.Label(cb, text=T("Размер")).pack(side="left", padx=(8, 6))
+            size_box = ttk.Combobox(cb, state="readonly", width=12, values=list(sizes.values()))
+            size_box.set(sizes.get(self.cfg.get("char_size"), sizes["compact"]))
+            size_box.pack(side="left")
+            size_box.bind("<<ComboboxSelected>>", lambda _e: self.set_char_size(
+                next(k for k, v in sizes.items() if v == size_box.get())))
 
             box = ttk.LabelFrame(f, text=T("Иконка программы"), padding=(10, 8))
             box.grid(row=3, column=0, columnspan=2, sticky="ew", padx=8, pady=(10, 4))
@@ -178,9 +188,11 @@ class CustomizeMixin:
         self.root.update_idletasks()
         sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
         rest_w = self.main.winfo_reqwidth() + self.side.winfo_reqwidth() + 24     # окно без картинки + рамки
-        max_w = max(min(CHAR_MAX_W, sw - rest_w - 40), 160)
+        widest, taller = CHAR_SIZES.get(self.cfg.get("char_size"), CHAR_SIZES["compact"])
+        max_w = max(min(widest, sw - rest_w - 40), 160)
         fit = sh - 90 - self.header.winfo_reqheight() - 4 - 30
-        max_h = max(min(fit, self.main.winfo_reqheight() - 20), 200)     # картинка не растягивает окно по высоте
+        # компактный не растягивает окно по высоте, крупный занимает всю высоту экрана
+        max_h = max(min(fit, round((self.main.winfo_reqheight() - 20) * taller)), 200)
         return max_w, max_h
 
     def load_character(self) -> None:
@@ -190,18 +202,37 @@ class CustomizeMixin:
                 mw, mh = self._char_limits()
                 k = min(mw / im.width, mh / im.height)       # вписываем по ширине и высоте (и растягиваем маленькую)
                 im = im.resize((max(1, round(im.width * k)), max(1, round(im.height * k))), Image.LANCZOS)
-                buf = io.BytesIO()
-                im.save(buf, "PNG")
-                self.char_img = tk.PhotoImage(data=base64.b64encode(buf.getvalue()))
+                self.char_source = im
+                self.char_img = self._flat_photo(im)
             else:
                 self.char_img = tk.PhotoImage(file=character_path())
             self.char_lbl.configure(image=self.char_img)
             self.char_lbl.pack(padx=(14, 0), pady=10)
-            self.left.grid()
+            if not self.cfg.get("mini_mode"):
+                self.left.grid()
         except (tk.TclError, OSError):
             self.char_img = None
             self.char_lbl.pack_forget()
             self.left.grid_remove()        # пустая колонка не должна занимать место
+
+    def set_char_size(self, size: str) -> None:
+        self.set_program_option("char_size", size)
+        if not self.cfg.get("mini_mode"):
+            self.load_character()
+            self._refit_window()
+
+    def _flat_photo(self, im):
+        """Картинка сразу на фоне темы: полупрозрачную Windows перерисовывает заметно медленнее."""
+        flat = Image.new("RGB", im.size, self.t["bg"])
+        flat.paste(im, (0, 0), im)
+        buf = io.BytesIO()
+        flat.save(buf, "PNG", compress_level=1)
+        return tk.PhotoImage(data=base64.b64encode(buf.getvalue()))
+
+    def recolor_character(self) -> None:
+        if HAVE_PIL and self.char_img is not None and self.char_source is not None:
+            self.char_img = self._flat_photo(self.char_source)
+            self.char_lbl.configure(image=self.char_img)
 
     def _refit_window(self) -> None:
         """Окно подстраивается под размер картинки."""

@@ -131,12 +131,16 @@ DEFAULTS = {
     "auto_base": "",                # профиль, выбранный вручную, пока работает автопереключение
     "auto_hide": False,             # статус скрыт правилом автопереключения (само снимается, когда правило не подходит)
     "wizard_done": False,           # мастер первого запуска уже показан
+    "char_size": "compact",         # картинка персонажа: compact / medium / large
+    "mini_mode": False,             # маленькое окно: состояние, профиль, «Скрыть статус»
+    "hotkey": "",                   # горячая клавиша «Скрыть статус», например Ctrl+Alt+H ("" = выключена)
+    "stats_enabled": True,          # считать время в играх и мирах VRChat (только на этом компьютере)
 }
 
 # что входит в профиль: всё про вид статуса, но не программа, не ID и не тема
 NOT_IN_PROFILE = {"other_enabled", "other_known", "other_auto", "other_cover", "other_games", "other_ignore", "other_details", "other_state", "other_large_image", "other_large_text", "other_show_timer", "client_id", "autostart", "start_minimized", "exit_with_game", "theme", "ui_lang", "update_url", "update_check", "update_auto", "install_choice", "start_menu", "app_title", "app_subtitle",
                   "party_interval", "profiles", "active_profile"}
-NOT_IN_PROFILE |= {k for k in DEFAULTS if k.startswith("vrc_")} | {"schema", "hd2_enabled", "status_hidden", "auto_hide", "preview_mode", "other_game_texts", "auto_rules", "auto_base", "wizard_done", "whatsnew"}
+NOT_IN_PROFILE |= {k for k in DEFAULTS if k.startswith("vrc_")} | {"schema", "hd2_enabled", "status_hidden", "auto_hide", "preview_mode", "other_game_texts", "auto_rules", "auto_base", "wizard_done", "whatsnew", "char_size", "mini_mode", "hotkey", "stats_enabled"}
 PROFILE_KEYS = [k for k in DEFAULTS if k not in NOT_IN_PROFILE]
 DEFAULT_PROFILE = "Основной"
 QUIET_PROFILE = "Тихий"

@@ -1,5 +1,7 @@
 """Установка программы, обновления и запуск вместе с игрой (Steam)."""
 from .uicommon import *  # noqa: F401,F403
+from .updates import parse_version
+from .versions import ROLLBACK_SINCE
 
 
 class InstallMixin:
@@ -160,7 +162,14 @@ class InstallMixin:
             backup_config()                         # копия настроек на случай, если что-то пойдёт не так
         except OSError as e:
             self.log(T("Не удалось сделать копию настроек: %s") % e)
-        if info.get("version"):
+        rollback = True
+        if info.get("switch"):                      # пользователь сам выбрал версию: не обновлять её тут же обратно
+            self.set_program_option("update_auto", False)
+            if "update_auto" in self.bools:
+                self.bools["update_auto"].set(False)
+            self.set_program_option("whatsnew", {})
+            rollback = parse_version(info.get("version", "")) >= ROLLBACK_SINCE
+        elif info.get("version"):
             self.cfg["whatsnew"] = {"version": info["version"], "notes": info.get("body") or info.get("notes") or "",
                                     "url": info.get("url") or ""}
             try:
@@ -168,7 +177,7 @@ class InstallMixin:
             except OSError:
                 pass
         try:
-            schedule_replace(new, cur, info.get("version", ""))
+            schedule_replace(new, cur, info.get("version", ""), rollback=rollback)
         except OSError as e:
             self.log(T("Не удалось установить обновление: %s") % e)
             return

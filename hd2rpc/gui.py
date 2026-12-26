@@ -17,9 +17,12 @@ from .ui_theme import ThemeMixin
 from .ui_events import EventsMixin
 from .ui_profiles import ProfilesMixin
 from .ui_lifecycle import LifecycleMixin
+from .ui_mini import MiniMixin
+from .ui_stats import StatsMixin
+from .ui_versions import VersionsMixin
 
 
-class App(TabsMixin, ThemeMixin, EventsMixin, ProfilesMixin, LifecycleMixin, AutoSwitchMixin, GameTextsMixin, WizardMixin, WhatsNewMixin, VRChatTabMixin, OtherTabMixin, PreviewMixin, CustomizeMixin, InstallMixin, FilesMixin, CrashMixin):
+class App(MiniMixin, StatsMixin, VersionsMixin, TabsMixin, ThemeMixin, EventsMixin, ProfilesMixin, LifecycleMixin, AutoSwitchMixin, GameTextsMixin, WizardMixin, WhatsNewMixin, VRChatTabMixin, OtherTabMixin, PreviewMixin, CustomizeMixin, InstallMixin, FilesMixin, CrashMixin):
     def __init__(self, start_hidden: bool, config_existed=None, open_file: str = "") -> None:
         if config_existed is None:
             config_existed = os.path.exists(config_path())
@@ -39,6 +42,7 @@ class App(TabsMixin, ThemeMixin, EventsMixin, ProfilesMixin, LifecycleMixin, Aut
         self.theme_key = self.cfg["theme"] if self.cfg["theme"] in THEMES else "gold"
 
         self.root = tk.Tk()
+        self.root.withdraw()             # показываем только готовое окно, без белого мелькания
         self.root.title(APP_TITLE)       # настоящее название ставит apply_titles()
         self._crash_setup()
         self.root.resizable(False, False)
@@ -63,10 +67,15 @@ class App(TabsMixin, ThemeMixin, EventsMixin, ProfilesMixin, LifecycleMixin, Aut
             except tk.TclError:
                 pass
 
+        self.char_img = None
         self._build_ui()
+        self._build_mini()
+        self.refresh_profiles()
+        self._refresh_hide_btn()
         self._bind_layout_keys()
         self.load_character()
         self.apply_theme(self.theme_key)
+        self.apply_mini()
         self._place_window()
 
         if vrcapi.client().cookies.get("auth"):          # сохранённый ключ мог устареть: проверяем в фоне
@@ -75,13 +84,15 @@ class App(TabsMixin, ThemeMixin, EventsMixin, ProfilesMixin, LifecycleMixin, Aut
         self.worker = Worker(lambda: self.cfg, self.events.put)
         self.worker.start()
         self._autoswitch_start()
+        self._setup_hotkey()
+        self.keep_current_exe()
         self._openfile_setup(open_file)
 
         if HAVE_TRAY:
             self._start_tray()
         self.root.protocol("WM_DELETE_WINDOW", self.on_close)
-        if start_hidden and self.tray is not None:
-            self.root.withdraw()
+        if not (start_hidden and self.tray is not None):
+            self.show()
         self.root.after(300, self._poll)
         self.root.after(2500, self._after_update_checks)
         if self.cfg.get("update_check"):

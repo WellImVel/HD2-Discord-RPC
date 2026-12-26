@@ -74,7 +74,9 @@ class EventsMixin:
 
     def _handle_event(self, ev) -> bool:
         """Один пункт очереди. True: больше не опрашивать (программа закрывается или обновляется)."""
-        if ev[0] == "exit":
+        if ev[0] == "hotkey":
+            self.toggle_hidden()
+        elif ev[0] == "exit":
             self.quit()
             return True
         if ev[0] == "log":
@@ -97,6 +99,8 @@ class EventsMixin:
         elif ev[0] == "autoscan":
             self._auto_scanning = False
             self.autoswitch_apply(ev[1])
+        elif ev[0] == "releases":
+            self._on_releases(*ev[1:])
         elif ev[0] == "vrcauth":
             self._on_vrc_auth(ev[1])
         elif ev[0] == "vrchat":

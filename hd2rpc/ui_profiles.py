@@ -7,6 +7,7 @@ class ProfilesMixin:
 
     # ----- действия -----
     def save(self) -> bool:
+        self.on_hotkey_chosen()             # комбинацию могли вписать и не нажать Enter
         cfg = dict(self.cfg)
         for key, var in self.vars.items():
             if key not in ("party_current", "party_max", "party_interval"):
@@ -72,8 +73,10 @@ class ProfilesMixin:
     # ----- профили -----
     def refresh_profiles(self) -> None:
         names = list(self.cfg.get("profiles", {}))
-        self.profile_box.configure(values=names)
-        self.profile_box.set(self.cfg.get("active_profile") or (names[0] if names else ""))
+        for box in (self.profile_box, getattr(self, "mini_profile", None)):
+            if box is not None:
+                box.configure(values=names)
+                box.set(self.cfg.get("active_profile") or (names[0] if names else ""))
 
     def _update_tray_menu(self) -> None:
         if self.tray is not None:

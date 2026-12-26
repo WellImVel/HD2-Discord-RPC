@@ -178,6 +178,7 @@ class TabsMixin:
             ttk.Button(btns, text=T("Выход"), command=self.quit).pack(side="left")
         self.hide_btn = ttk.Button(btns, command=self.toggle_hidden)
         self.hide_btn.pack(side="right")
+        ttk.Button(btns, text=T("Мини-режим"), command=self.toggle_mini).pack(side="right", padx=6)
         self._refresh_hide_btn()
 
         self.log_frame = ttk.LabelFrame(main, text=T("Журнал"))
@@ -279,14 +280,25 @@ class TabsMixin:
         button(5, 0, T("Экспорт профиля…"), self.export_profile_file)
         button(5, 1, T("Импорт профиля…"), self.import_profile_file)
         button(6, 0, T("Сохранить журнал…"), self.save_log_file)
-        self.assoc_btn = button(7, 0, "", self.toggle_association, columnspan=2)
+        button(7, 0, T("Статистика…"), self.show_stats_dialog)
+        button(7, 1, T("Версии программы…"), self.show_versions_dialog)
+        self.assoc_btn = button(8, 0, "", self.toggle_association, columnspan=2)
         self._refresh_assoc_btn()
         button(6, 1, T("Проверить обновления") + " (v%s)" % APP_VERSION, lambda: self.check_updates(True))
-        ttk.Separator(of).grid(row=8, column=0, columnspan=2, sticky="ew", padx=6, pady=4)
-        self._check_at(of, "update_check", T("Проверять при запуске"), 9, 0)
-        self._check_at(of, "update_auto", T("Ставить сами (exe)"), 9, 1)
+        hrow = ttk.Frame(of)
+        hrow.grid(row=9, column=0, columnspan=2, sticky="w", **pad)
+        ttk.Label(hrow, text=T("Клавиша «Скрыть статус»")).pack(side="left")
+        from .hotkey import CHOICES
+        self.hotkey_box = ttk.Combobox(hrow, width=14, values=(T("Выкл"),) + CHOICES)
+        self.hotkey_box.set(self.cfg.get("hotkey") or T("Выкл"))
+        self.hotkey_box.pack(side="left", padx=(8, 0))
+        for event in ("<<ComboboxSelected>>", "<Return>", "<FocusOut>"):
+            self.hotkey_box.bind(event, lambda _e: self.on_hotkey_chosen())
+        ttk.Separator(of).grid(row=10, column=0, columnspan=2, sticky="ew", padx=6, pady=4)
+        self._check_at(of, "update_check", T("Проверять при запуске"), 11, 0)
+        self._check_at(of, "update_auto", T("Ставить сами (exe)"), 11, 1)
         if not HAVE_TRAY:
             ttk.Label(of, text=T("(нет pystray/pillow: значка в трее не будет, "
                                "закрытие окна выключит программу)"),
-                      style="Warn.TLabel").grid(row=10, column=0, columnspan=2, sticky="w", **pad)
+                      style="Warn.TLabel").grid(row=12, column=0, columnspan=2, sticky="w", **pad)
         return of

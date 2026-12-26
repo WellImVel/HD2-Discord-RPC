@@ -13,6 +13,7 @@ from .games import AUTO_NAME, find_other_game, load_known, parse_ignore, parse_m
 from .i18n import T
 from .ipc import install_pipe_fallback, pipe_numbers
 from .presence import presence_args, rpc_kwargs
+from .stats import Stats
 from . import crash, vrcapi
 from .library import auto_name, pretty_name, refine_name
 from .media import media_for
@@ -59,6 +60,7 @@ class Worker(threading.Thread):
         self.emit = emit
         self.stop_event = threading.Event()
         self._last_log = None
+        self.stats = Stats()
 
     def log(self, text: str) -> None:
         if text != self._last_log:          # не спамим одинаковыми строками
@@ -257,6 +259,20 @@ class Worker(threading.Thread):
                             start = int(detected_at)
                 in_game = proc is not None
 
+                if mode == "vrchat":        # лог читается и при скрытом статусе: он нужен для статистики
+                    wanted = (cfg.get("vrc_log_dir") or "").strip() or None
+                    if tracker is None or wanted != tracker_dir:
+                        tracker, tracker_dir = VRChatTracker(wanted), wanted
+                    tracker.poll()
+                    vrc_snap = tracker.snapshot()
+                else:
+                    tracker, vrc_snap = None, None
+                if cfg.get("stats_enabled", True):
+                    activity = "Helldivers 2" if in_game else other_name if mode in ("other", "vrchat") else None
+                    self.stats.tick(activity, vrc_snap, now)
+                else:
+                    self.stats.tick(None, None, now)
+
                 if mode is not None and (cfg.get("status_hidden") or cfg.get("auto_hide")):
                     if rpc is not None:                       # пользователь скрыл статус: убираем и ждём
                         disconnect()
@@ -318,11 +334,6 @@ class Worker(threading.Thread):
                             cfg_eff = dict(cfg, party_current=n, party_max=max(int(cfg.get("party_max", 4)), n))
                 ctx = None
                 if mode == "vrchat":
-                    wanted = (cfg.get("vrc_log_dir") or "").strip() or None
-                    if tracker is None or wanted != tracker_dir:
-                        tracker, tracker_dir = VRChatTracker(wanted), wanted
-                    tracker.poll()
-                    vrc_snap = tracker.snapshot()
                     if other_name != last_other:
                         self.log(T("VRChat найден"))
                         cover["name"], cover["url"] = None, ""
@@ -354,7 +365,6 @@ class Worker(threading.Thread):
                         self.emit(("cover", "VRChat", img))          # для предпросмотра
                 else:
                     last_cover_key = None
-                    tracker, vrc_snap = None, None
                 log_state = tracker.log_state() if tracker else ""
                 if (vrc_snap, vrc_platform, log_state) != last_vrc_emit:
                     last_vrc_emit = (vrc_snap, vrc_platform, log_state)
@@ -427,5 +437,6 @@ class Worker(threading.Thread):
                 self.status(in_game, rpc is not None)
                 self.stop_event.wait(CHECK_INTERVAL)
         finally:
+            self.stats.flush()
             disconnect()
 

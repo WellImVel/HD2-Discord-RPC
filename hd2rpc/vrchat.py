@@ -27,6 +27,16 @@ _VIDEO = re.compile(r"\[Video Playback\] (?:Attempting to resolve|Resolving) URL
 _LEFT_ROOM = re.compile(_TAG + r"OnPlayerLeftRoom\s*$")
 
 
+def _timestamp(line: str):
+    m = _TS.match(line)
+    if m:
+        try:
+            return int(time.mktime(time.strptime(m.group(1), "%Y.%m.%d %H:%M:%S")))
+        except (ValueError, OverflowError):
+            pass
+    return None
+
+
 def default_log_dir() -> str:
     override = os.environ.get("HD2_RPC_VRC_LOGS")
     if override:
@@ -134,17 +144,13 @@ class VRChatTracker:
             return
 
     def feed(self, line: str) -> None:
-        ts = None
-        m = _TS.match(line)
-        if m:
-            try:
-                ts = int(time.mktime(time.strptime(m.group(1), "%Y.%m.%d %H:%M:%S")))
-            except (ValueError, OverflowError):
-                ts = None
-        if "[" not in line:
+        # лог бывает в сотни тысяч строк: всё дорогое (регулярки, разбор даты) только для нужных строк
+        if not ("[Behaviour]" in line or "[Video Playback]" in line or "[RoomManager]" in line
+                or "[NetworkManager]" in line):
             return
         m = _JOINING.search(line)
         if m:
+            ts = _timestamp(line)
             name = self.world_name if (ts is not None and ts == self._name_ts) else ""
             self._reset_world()
             self.world_name = name
@@ -155,13 +161,13 @@ class VRChatTracker:
         m = _ROOM_NAME.search(line)
         if m:
             self.world_name = m.group(1)
-            self._name_ts = ts
+            self._name_ts = _timestamp(line)
             self.in_world = True
             return
         if "[Video Playback]" in line:
             m = _VIDEO.search(line)
             if m and self.in_world and usable_url(m.group(1)):
-                self.media_url, self.media_ts = m.group(1), ts or int(time.time())
+                self.media_url, self.media_ts = m.group(1), _timestamp(line) or int(time.time())
             elif not m and self.media_url and _VIDEO_ERROR.search(line):
                 self.media_url, self.media_ts = "", None            # ролик не загрузился: показывать нечего
             return

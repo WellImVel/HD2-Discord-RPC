@@ -9,8 +9,10 @@ class FilesMixin:
 
     # ----- скрыть статус, профили в файл, журнал -----
     def _refresh_hide_btn(self) -> None:
-        self.hide_btn.configure(text=T("Показать статус") if self.cfg.get("status_hidden") or self.cfg.get("auto_hide")
-                                else T("Скрыть статус"))
+        text = T("Показать статус") if self.cfg.get("status_hidden") or self.cfg.get("auto_hide") else T("Скрыть статус")
+        for button in (self.hide_btn, getattr(self, "mini_hide_btn", None)):
+            if button is not None:
+                button.configure(text=text)
 
     def toggle_hidden(self) -> None:
         """Временно убирает статус из Discord (и возвращает). Хранится в настройках: после перезапуска остаётся скрытым."""
